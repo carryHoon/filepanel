@@ -8,7 +8,7 @@ import CoreMedia
 import VideoToolbox
 #endif
 
-/// 파일패널의 세 가지 기능
+/// 파일킷의 세 가지 기능
 nonisolated enum FileTool: String, CaseIterable, Identifiable {
     case convert, removeBackground, upscale
 

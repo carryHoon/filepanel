@@ -21,9 +21,20 @@ final class FileDropModel {
     }
 }
 
+/// 헤더의 설정 버튼이 부를 동작.
+/// 클로저를 환경값에 그대로 넣으면 비교할 수 없어 화면이 매번 다시 그려질 수 있으므로,
+/// 한 번 주입하면 바뀌지 않는 동작으로 보고 항상 같다고 비교한다.
+struct PanelSettingsAction: Equatable {
+    let action: () -> Void
+
+    func callAsFunction() { action() }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
 extension EnvironmentValues {
-    /// 헤더의 설정 버튼이 부를 동작. 가장자리 패널·메뉴 막대처럼 설정 창이 있는 곳에서만 주입된다.
-    @Entry var openPanelSettings: (() -> Void)? = nil
+    /// 가장자리 패널·메뉴 막대처럼 설정 창이 있는 곳에서만 주입된다
+    @Entry var openPanelSettings: PanelSettingsAction? = nil
 }
 
 /// 선택된 파일과, 헤더로 판별한 실제 형식

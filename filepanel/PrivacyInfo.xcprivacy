@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  파일패널 개인정보 매니페스트
+  파일킷 개인정보 매니페스트
   - 추적 없음, 수집하는 데이터 없음 (네트워크를 쓰지 않고, 파일은 사용자 Mac 안에서만 변환)
   - '필수 사유 API' 사용 내역:
     · UserDefaults: 앱 자신의 설정(탭 위치·가장자리·표시 여부 등) 저장 → CA92.1

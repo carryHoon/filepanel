@@ -168,7 +168,7 @@ private struct ShortcutSection: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("보조키 하나만 쓰는 단축키는 ‘입력 모니터링’ 허용이 필요해요.", systemImage: "lock.shield")
                             .foregroundStyle(.orange)
-                        Text("파일패널은 이 보조키가 단독으로 눌렸는지만 확인하고, 입력한 내용은 읽거나 저장하지 않아요.")
+                        Text("파일킷은 이 보조키가 단독으로 눌렸는지만 확인하고, 입력한 내용은 읽거나 저장하지 않아요.")
                             .foregroundStyle(.secondary)
                         HStack(spacing: 12) {
                             Button("입력 모니터링 설정 열기") { hotKeys.openInputMonitoringSettings() }
@@ -333,7 +333,7 @@ struct AboutSettingsView: View {
                         .resizable()
                         .frame(width: 56, height: 56)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("파일패널")
+                        Text("파일킷")
                             .font(.title3.weight(.semibold))
                         Text(version)
                             .foregroundStyle(.secondary)
@@ -366,7 +366,7 @@ struct AboutSettingsView: View {
             Section {
                 HStack {
                     Spacer()
-                    Button("파일패널 종료") { NSApp.terminate(nil) }
+                    Button("파일킷 종료") { NSApp.terminate(nil) }
                 }
             }
         }

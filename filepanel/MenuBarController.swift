@@ -96,10 +96,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             rootView: ContentView()
                 .environment(dropModel)
                 // 설정 창을 열면서 팝오버는 닫는다 (우클릭 메뉴의 '설정…'과 같은 동작)
-                .environment(\.openPanelSettings) { [weak self] in
+                .environment(\.openPanelSettings, PanelSettingsAction { [weak self] in
                     self?.closePopover()
                     self?.onOpenSettings?()
-                }
+                })
                 .frame(width: size.width, height: size.height)
         )
         hostingView.sizingOptions = []
@@ -130,7 +130,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         settings.target = self
         menu.addItem(settings)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "파일패널 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "파일킷 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
 

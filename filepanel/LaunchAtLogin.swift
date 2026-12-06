@@ -52,7 +52,7 @@ final class LaunchAtLogin {
         defaults.set(true, forKey: Self.hasAskedKey)
 
         let alert = NSAlert()
-        alert.messageText = "로그인할 때 파일패널을 자동으로 열까요?"
+        alert.messageText = "로그인할 때 파일킷을 자동으로 열까요?"
         alert.informativeText = "켜 두면 Mac을 켤 때마다 화면 가장자리에 탭이 바로 나타나요.\n나중에 탭을 우클릭 → 설정에서 언제든 바꿀 수 있어요."
         alert.addButton(withTitle: "자동으로 열기")
         alert.addButton(withTitle: "나중에")
@@ -71,7 +71,7 @@ final class LaunchAtLogin {
         } else if needsApproval {
             let approval = NSAlert()
             approval.messageText = "시스템 설정에서 허용이 필요해요"
-            approval.informativeText = "시스템 설정 → 일반 → 로그인 항목에서 파일패널을 허용하면 자동으로 열려요."
+            approval.informativeText = "시스템 설정 → 일반 → 로그인 항목에서 파일킷을 허용하면 자동으로 열려요."
             approval.addButton(withTitle: "로그인 항목 열기")
             approval.addButton(withTitle: "닫기")
             if approval.runModal() == .alertFirstButtonReturn {

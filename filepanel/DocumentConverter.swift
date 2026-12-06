@@ -421,7 +421,7 @@ nonisolated enum DocumentConverter {
         let layout = document.layout
         let data = NSMutableData()
         var mediaBox = CGRect(origin: .zero, size: layout.paperSize)
-        let info: [CFString: Any] = [kCGPDFContextTitle: title, kCGPDFContextCreator: "파일패널"]
+        let info: [CFString: Any] = [kCGPDFContextTitle: title, kCGPDFContextCreator: "파일킷"]
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
               let context = CGContext(consumer: consumer, mediaBox: &mediaBox, info as CFDictionary) else {
             throw DocumentError.unwritable

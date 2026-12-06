@@ -470,7 +470,7 @@ private struct EdgePanelView: View {
         // 모양 밖으로는 아무것도 그려지지 않게 한다.
         ContentView()
             .environment(controller.dropModel)
-            .environment(\.openPanelSettings) { [controller] in controller.showSettings() }
+            .environment(\.openPanelSettings, PanelSettingsAction { [controller] in controller.showSettings() })
             .frame(width: EdgePanelController.contentWidth, height: EdgePanelController.panelHeight, alignment: .top)
             .background {
                 ZStack {
@@ -676,7 +676,7 @@ private final class TabMouseView: NSView {
         settings.target = self
         menu.addItem(settings)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "파일패널 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        let quit = NSMenuItem(title: "파일킷 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.target = NSApp
         menu.addItem(quit)
         return menu
