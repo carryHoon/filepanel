@@ -29,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let panelController = EdgePanelController()
     /// 메뉴 막대 아이콘은 앱이 뜬 뒤에 만들어야 해서 실행 완료 시점에 생성한다
     private var menuBarController: MenuBarController?
+    /// 단축키 → 기능 선택 화면(변환·배경 제거·고화질)
+    private let hotKeys = HotKeyCenter()
+    private let quickPicker = QuickPickerController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Xcode 프리뷰·코드 실행용으로 뜬 복사본은 메뉴 막대 아이콘·탭을 만들지 않는다.
@@ -48,6 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.onOpenSettings = { [panelController] in panelController.showSettings() }
         panelController.menuBar = menuBar
         menuBarController = menuBar
+
+        panelController.hotKeys = hotKeys
+        hotKeys.onPress = { [quickPicker] in quickPicker.toggle() }
+        hotKeys.register()
 
         panelController.show()
 
@@ -75,11 +82,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 실행 중임을 표시하는 잠금 파일. 프로세스가 끝나면(강제 종료·충돌 포함) 시스템이 잠금을 자동으로 푼다.
+    private var instanceLock: Int32 = -1
+
+    /// 실제로 동작 중인 다른 복사본이 있는지.
+    /// 같은 번들 ID의 프로세스 목록으로 판단하면 Xcode 프리뷰용 복사본(아무것도 띄우지 않고 남아 있음)까지 세어져
+    /// 빌드해서 실행한 앱이 바로 꺼졌다. 그래서 탭·아이콘을 띄운 복사본만 잡는 잠금 파일로 판단한다.
     private var isAnotherInstanceRunning: Bool {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
-        let currentPID = ProcessInfo.processInfo.processIdentifier
-        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .contains { $0.processIdentifier != currentPID && !$0.isTerminated }
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let path = folder.appendingPathComponent("instance.lock").path
+        instanceLock = open(path, O_CREAT | O_RDWR, 0o644)
+        guard instanceLock >= 0 else { return false }
+        // 다른 복사본이 잠금을 쥐고 있으면 실패한다 (기다리지 않음)
+        return flock(instanceLock, LOCK_EX | LOCK_NB) != 0
     }
 
     func showSettings() {

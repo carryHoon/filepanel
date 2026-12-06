@@ -95,6 +95,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         let hostingView = NSHostingView(
             rootView: ContentView()
                 .environment(dropModel)
+                // 설정 창을 열면서 팝오버는 닫는다 (우클릭 메뉴의 '설정…'과 같은 동작)
+                .environment(\.openPanelSettings) { [weak self] in
+                    self?.closePopover()
+                    self?.onOpenSettings?()
+                }
                 .frame(width: size.width, height: size.height)
         )
         hostingView.sizingOptions = []

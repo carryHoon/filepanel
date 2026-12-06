@@ -8,15 +8,22 @@ final class FileDropModel {
     struct Drop: Equatable {
         let id = UUID()
         let urls: [URL]
+        /// 단축키 기능 선택 화면에서 넘어온 경우, 열어야 할 기능
+        let tool: FileTool?
     }
 
     /// 파일을 패널 위로 끌고 온 상태인지 (드롭 영역 강조용)
     var isTargeted = false
     private(set) var latestDrop: Drop?
 
-    func deliver(_ urls: [URL]) {
-        latestDrop = Drop(urls: urls)
+    func deliver(_ urls: [URL], tool: FileTool? = nil) {
+        latestDrop = Drop(urls: urls, tool: tool)
     }
+}
+
+extension EnvironmentValues {
+    /// 헤더의 설정 버튼이 부를 동작. 가장자리 패널·메뉴 막대처럼 설정 창이 있는 곳에서만 주입된다.
+    @Entry var openPanelSettings: (() -> Void)? = nil
 }
 
 /// 선택된 파일과, 헤더로 판별한 실제 형식
@@ -57,19 +64,28 @@ private enum StatusMessage {
 }
 
 struct ContentView: View {
+    /// 마지막으로 쓴 기능을 기억해서, 변환만 쓰는 사람은 예전과 똑같이 바로 변환할 수 있게 한다
+    @AppStorage("SelectedTool") private var tool: FileTool = .convert
+    @AppStorage("UpscaleFactor") private var upscaleFactor: UpscaleFactor = .x2
     @State private var targetFormat: ImageFormat = .png
     @State private var selectedFiles: [SelectedFile] = []
+    #if os(macOS)
+    /// 저장 위치는 설정에서 한 번 정해 두고 변환할 때마다 묻지 않는다
+    private let saveLocation = SaveLocation.shared
+    #else
     @State private var outputFolder: URL?
+    #endif
     @State private var savedFiles: [URL] = []
     @State private var status: StatusMessage?
     @State private var isPickingFiles = false
     @State private var isPickingFolder = false
     @State private var isDropTargeted = false
     @State private var isConverting = false
-    /// 현재 선택을 이 형식으로 변환 완료했음. 파일이나 변환 형식이 바뀌면 초기화된다.
-    @State private var completedFormat: ImageFormat?
+    /// 현재 선택을 이 작업(기능·형식·배율)으로 처리 완료했음. 파일이나 설정이 바뀌면 초기화된다.
+    @State private var completedJob: String?
     /// 가장자리 패널 안에 있을 때만 주입된다
     @Environment(FileDropModel.self) private var panelDrop: FileDropModel?
+    @Environment(\.openPanelSettings) private var openSettings
 
     /// 드롭 영역 강조 여부. 패널 안이면 패널이 알려준 상태를, 아니면 SwiftUI 드롭 상태를 쓴다.
     private var isDropHighlighted: Bool {
@@ -81,17 +97,37 @@ struct ContentView: View {
     /// 드롭 영역에 이름을 보여줄 최대 파일 수
     private static let visibleFileLimit = 3
 
-    /// 이미 변환 형식과 같은 파일은 변환할 필요가 없으므로 뺀다
+    /// 처리할 파일: 변환은 이미 같은 형식인 파일을, 배경 제거·고화질은 이미지가 아닌 파일을 뺀다
     private var filesToConvert: [SelectedFile] {
-        selectedFiles.filter { $0.format != targetFormat }
+        switch tool {
+        case .convert: selectedFiles.filter { !$0.format.isSameEncoding(as: targetFormat) }
+        case .removeBackground, .upscale: selectedFiles.filter { tool.accepts($0.format) }
+        }
+    }
+
+    /// 지금 화면의 작업을 구분하는 값 (완료 표시용)
+    private var currentJob: String {
+        switch tool {
+        case .convert: "convert-\(targetFormat.rawValue)"
+        case .removeBackground: "background"
+        case .upscale: "upscale-\(upscaleFactor.rawValue)"
+        }
     }
 
     private var isCompleted: Bool {
-        completedFormat == targetFormat && !isConverting
+        completedJob == currentJob && !isConverting
     }
 
     private var canConvert: Bool {
-        !filesToConvert.isEmpty && outputFolder != nil && !isConverting && !isCompleted
+        !filesToConvert.isEmpty && hasOutputFolder && !isConverting && !isCompleted
+    }
+
+    private var hasOutputFolder: Bool {
+        #if os(macOS)
+        true
+        #else
+        outputFolder != nil
+        #endif
     }
 
     /// 감지된 형식 요약. 한 가지면 "WEBP", 여러 가지면 "WEBP 2 · HEIC 1"
@@ -109,9 +145,11 @@ struct ContentView: View {
     private var currentStatus: StatusMessage? {
         if let status { return status }
         if !selectedFiles.isEmpty && filesToConvert.isEmpty {
-            return .info("모든 파일이 이미 \(targetFormat.displayName) 형식이에요.")
+            return tool == .convert
+                ? .info("모든 파일이 이미 \(targetFormat.displayName) 형식이에요.")
+                : .info("\(tool.title)는 이미지 파일만 할 수 있어요.")
         }
-        if !selectedFiles.isEmpty && outputFolder == nil {
+        if !selectedFiles.isEmpty && !hasOutputFolder {
             return .info("저장 위치를 선택해 주세요.")
         }
         return nil
@@ -138,14 +176,16 @@ struct ContentView: View {
         #endif
         .animation(.snappy(duration: 0.2), value: isDropHighlighted)
         .animation(.snappy(duration: 0.2), value: selectedFiles.map(\.id))
-        // 패널이 받은 드롭을 반영
+        // 패널이 받은 드롭을 반영 (단축키 화면에서 넘어왔으면 그 기능으로 바꾼다)
         .onChange(of: panelDrop?.latestDrop) { _, drop in
-            if let drop { addFiles(drop.urls) }
+            guard let drop else { return }
+            if let requested = drop.tool { tool = requested }
+            if !drop.urls.isEmpty { addFiles(drop.urls) }
         }
-        // 완료 후 변환 형식을 바꾸면 새 변환을 할 수 있게 완료 상태와 결과 문구를 지운다
-        .onChange(of: targetFormat) {
-            guard completedFormat != nil else { return }
-            completedFormat = nil
+        // 완료 후 기능·형식·배율을 바꾸면 새로 처리할 수 있게 완료 상태와 결과 문구를 지운다
+        .onChange(of: currentJob) {
+            guard completedJob != nil else { return }
+            completedJob = nil
             status = nil
             savedFiles = []
         }
@@ -158,22 +198,16 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            // 앱 아이콘과 같은 변환 화살표. 템플릿 이미지라 강조 색·라이트/다크 모드를 따라간다.
-            Image("ConvertArrows")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 20, height: 20)
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("파일 변환")
-                    .font(.headline)
-                Text("형식은 자동으로 인식해요")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            // 세 가지 기능 전환. 마지막으로 쓴 기능이 유지되므로 평소엔 누를 필요가 없다.
+            Picker("기능", selection: $tool) {
+                ForEach(FileTool.allCases) { tool in
+                    Text(tool.shortTitle).tag(tool)
+                }
             }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help(tool.subtitle)
 
             Spacer()
 
@@ -191,6 +225,21 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help(isCompleted ? "새로 시작" : "선택 해제")
                 .transition(.opacity)
+            }
+
+            if let openSettings {
+                // 우클릭 메뉴를 모르는 사람도 설정을 찾을 수 있게 헤더 오른쪽에 항상 둔다
+                Button {
+                    openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("설정")
+                .accessibilityLabel("설정")
             }
         }
     }
@@ -259,9 +308,9 @@ struct ContentView: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(isDropHighlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .symbolEffect(.bounce, value: isDropHighlighted)
-            Text("이미지·문서를 여기에 놓으세요")
+            Text(tool == .convert ? "이미지·문서를 여기에 놓으세요" : "이미지를 여기에 놓으세요")
                 .font(.callout.weight(.medium))
-            Text("또는 클릭해서 선택")
+            Text("\(tool.subtitle) · 클릭해서 선택")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -310,21 +359,25 @@ struct ContentView: View {
 
             Divider().padding(.leading, 12)
 
-            OptionRow(title: "변환 형식") {
-                // 형식이 많아져서 메뉴 안에서 분류별(일반·문서·전문가용·아이콘)로 나눠 보여준다
-                Picker("변환 형식", selection: $targetFormat) {
-                    // 올린 파일로 만들 수 있는 형식만 보여준다 (예: DOCX를 올리면 문서·PDF·PNG·JPEG)
-                    ForEach(ImageFormat.outputSections(for: selectedFiles.map(\.format)), id: \.title) { section in
-                        Section(section.title) {
-                            ForEach(section.formats) { format in
-                                Text(format.displayName).tag(format)
-                            }
+            switch tool {
+            case .convert:
+                formatRow
+            case .removeBackground:
+                OptionRow(title: "결과") {
+                    Text("PNG · 투명 배경")
+                        .foregroundStyle(.secondary)
+                }
+            case .upscale:
+                OptionRow(title: "배율") {
+                    Picker("배율", selection: $upscaleFactor) {
+                        ForEach(UpscaleFactor.allCases) { factor in
+                            Text(factor.displayName).tag(factor)
                         }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
             }
 
             Divider().padding(.leading, 12)
@@ -336,13 +389,46 @@ struct ContentView: View {
         .background(.fill.quaternary, in: .rect(cornerRadius: 10))
     }
 
+    private var formatRow: some View {
+        OptionRow(title: "변환 형식") {
+            // 형식이 많아져서 메뉴 안에서 분류별(일반·문서·전문가용·아이콘)로 나눠 보여준다
+            Picker("변환 형식", selection: $targetFormat) {
+                // 올린 파일로 만들 수 있는 형식만 보여준다 (예: DOCX를 올리면 문서·PDF·PNG·JPEG)
+                ForEach(ImageFormat.outputSections(for: selectedFiles.map(\.format)), id: \.title) { section in
+                    Section(section.title) {
+                        ForEach(section.formats) { format in
+                            Text(format.displayName).tag(format)
+                        }
+                    }
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
+    }
+
+    #if os(macOS)
+    /// 설정에서 정한 저장 위치를 보여준다. 변환할 때 따로 고를 필요는 없고, 눌러서 바로 바꿀 수도 있다.
     private var folderButton: some View {
         Button {
-            #if os(macOS)
-            if let url = FilePicker.pickFolder() { outputFolder = url }
-            #else
+            saveLocation.choose()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder.fill")
+                    .foregroundStyle(.tint)
+                Text(saveLocation.displayName)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .buttonStyle(.borderless)
+        .help("\(saveLocation.folder.path)\n눌러서 바꾸거나, 설정 → 일반에서 바꿀 수 있어요")
+    }
+    #else
+    private var folderButton: some View {
+        Button {
             isPickingFolder = true
-            #endif
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "folder.fill")
@@ -354,7 +440,6 @@ struct ContentView: View {
             }
         }
         .buttonStyle(.borderless)
-        .help(outputFolder?.path ?? "변환된 파일을 저장할 폴더를 선택하세요")
         .fileImporter(isPresented: $isPickingFolder, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let url): outputFolder = url
@@ -362,6 +447,7 @@ struct ContentView: View {
             }
         }
     }
+    #endif
 
     // MARK: - 상태 / 변환 버튼
 
@@ -401,15 +487,13 @@ struct ContentView: View {
                 if isConverting {
                     ProgressView()
                         .controlSize(.small)
-                    Text("변환 중…")
+                    Text(tool == .convert ? "변환 중…" : "처리 중…")
                 } else if isCompleted {
                     Image(systemName: "checkmark")
                         .fontWeight(.semibold)
-                    Text("변환 완료")
-                } else if filesToConvert.isEmpty {
-                    Text("변환")
+                    Text("완료")
                 } else {
-                    Text("\(filesToConvert.count)개를 \(targetFormat.displayName)로 변환")
+                    Text(buttonTitle)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -425,6 +509,18 @@ struct ContentView: View {
         .animation(.snappy(duration: 0.2), value: isCompleted)
     }
 
+    private var buttonTitle: String {
+        let count = filesToConvert.count
+        switch tool {
+        case .convert:
+            return count == 0 ? "변환" : "\(count)개를 \(targetFormat.displayName)로 변환"
+        case .removeBackground:
+            return count == 0 ? "배경 제거" : "\(count)개 배경 제거"
+        case .upscale:
+            return count == 0 ? "고화질 변환" : "\(count)개를 \(upscaleFactor.displayName)로 키우기"
+        }
+    }
+
     // MARK: - 동작
 
     /// 파일 헤더로 형식을 판별하고, 지원하지 않는 파일은 뺀다
@@ -436,7 +532,7 @@ struct ContentView: View {
 
         selectedFiles = detected
         savedFiles = []
-        completedFormat = nil
+        completedJob = nil
         status = skippedCount > 0 ? .warning("지원하지 않는 파일 \(skippedCount)개는 제외했어요.") : nil
         adjustTargetFormat()
     }
@@ -460,19 +556,31 @@ struct ContentView: View {
     private func clearSelection() {
         selectedFiles = []
         savedFiles = []
-        completedFormat = nil
+        completedJob = nil
         status = nil
     }
 
     private func convert() async {
         // 완료 상태에서 Return 키로 다시 눌리는 경우도 막는다
-        guard let folder = outputFolder, canConvert else { return }
+        guard canConvert else { return }
+        #if os(macOS)
+        // 저장 폴더가 지워졌거나 권한이 없어졌을 때만 다시 고르게 한다 (평소엔 묻지 않음)
+        guard let folder = saveLocation.folderForWriting() else {
+            status = .warning("저장 위치를 고르지 않아 변환하지 않았어요.")
+            return
+        }
+        #else
+        guard let folder = outputFolder else { return }
+        #endif
         isConverting = true
         defer { isConverting = false }
 
         let files = filesToConvert.map { (url: $0.url, format: $0.format) }
         let alreadyTargetCount = selectedFiles.count - files.count
         let format = targetFormat
+        let job = currentJob
+        let tool = tool
+        let factor = upscaleFactor
 
         // 디코딩/인코딩은 무거우므로 메인 스레드 밖에서 처리
         let (saved, failed) = await Task.detached {
@@ -480,8 +588,15 @@ struct ContentView: View {
             var failed: [String] = []
             for file in files {
                 do {
-                    // 여러 쪽 PDF는 한 파일에서 여러 결과가 나온다
-                    saved += try FileConverter.convert(file.url, from: file.format, to: format, into: folder)
+                    switch tool {
+                    case .convert:
+                        // 여러 쪽 PDF는 한 파일에서 여러 결과가 나온다
+                        saved += try await FileConverter.convert(file.url, from: file.format, to: format, into: folder)
+                    case .removeBackground:
+                        saved.append(try await ImageTools.removeBackground(file.url, format: file.format, into: folder))
+                    case .upscale:
+                        saved.append(try await ImageTools.upscale(file.url, format: file.format, factor: factor, into: folder))
+                    }
                 } catch {
                     failed.append(file.url.lastPathComponent)
                 }
@@ -497,7 +612,9 @@ struct ContentView: View {
             : "\(convertedCount)개 파일에서 \(saved.count)개를 ‘\(folder.lastPathComponent)’에 저장했어요."
         var lines = [summary]
         if alreadyTargetCount > 0 {
-            lines.append("이미 \(format.displayName)인 \(alreadyTargetCount)개는 건너뛰었어요.")
+            lines.append(tool == .convert
+                ? "이미 \(format.displayName)인 \(alreadyTargetCount)개는 건너뛰었어요."
+                : "이미지가 아닌 \(alreadyTargetCount)개는 건너뛰었어요.")
         }
         if !failed.isEmpty {
             lines.append("실패: \(failed.joined(separator: ", "))")
@@ -506,7 +623,7 @@ struct ContentView: View {
         status = failed.isEmpty ? .success(message) : .warning(message)
         // 전부 성공했을 때만 완료로 표시한다. 실패가 있으면 다시 시도할 수 있게 둔다.
         if failed.isEmpty && !saved.isEmpty {
-            completedFormat = format
+            completedJob = job
         }
     }
 }
@@ -552,16 +669,6 @@ private enum FilePicker {
         panel.canChooseDirectories = false
         panel.message = "변환할 이미지나 문서를 선택하세요"
         return run(panel) ? panel.urls : []
-    }
-
-    static func pickFolder() -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "선택"
-        panel.message = "변환된 파일을 저장할 폴더를 선택하세요"
-        return run(panel) ? panel.url : nil
     }
 
     private static func run(_ panel: NSOpenPanel) -> Bool {

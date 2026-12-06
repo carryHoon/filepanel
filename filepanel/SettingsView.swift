@@ -11,6 +11,7 @@ struct GeneralSettingsView: View {
     let controller: EdgePanelController
 
     private var launchAtLogin: LaunchAtLogin { controller.launchAtLogin }
+    private let saveLocation = SaveLocation.shared
 
     var body: some View {
         Form {
@@ -35,6 +36,36 @@ struct GeneralSettingsView: View {
                     }
                 }
                 .font(.callout)
+            }
+
+            Section {
+                LabeledContent("저장 위치") {
+                    HStack(spacing: 8) {
+                        Label(saveLocation.displayName, systemImage: "folder.fill")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(saveLocation.folder.path)
+                        Button("변경…") { saveLocation.choose() }
+                    }
+                }
+            } header: {
+                Text("변환한 파일")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("변환할 때마다 묻지 않고 여기에 바로 저장해요.")
+                    if saveLocation.isCustom {
+                        Button("다운로드 폴더로 되돌리기") { saveLocation.resetToDownloads() }
+                            .buttonStyle(.link)
+                    } else {
+                        Text("다른 폴더를 고르면 그 폴더에만 저장할 수 있도록 허용돼요.")
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
+
+            if let hotKeys = controller.hotKeys {
+                ShortcutSection(hotKeys: hotKeys)
             }
 
             Section {
@@ -83,6 +114,137 @@ struct GeneralSettingsView: View {
 
     private var isEverythingHidden: Bool {
         !controller.isTabVisible && !(controller.menuBar?.isVisible ?? false)
+    }
+}
+
+// MARK: - 단축키
+
+/// 단축키 설정: 누르면 기능 선택 화면(변환·배경 제거·고화질)이 뜬다
+private struct ShortcutSection: View {
+    @Bindable var hotKeys: HotKeyCenter
+    @State private var isRecording = false
+    @State private var monitor: Any?
+    /// 기록 중에 보조키 하나만 눌려 있는 상태 (떼면 보조키 단축키로 정한다)
+    @State private var pendingModifier: UInt16?
+    @State private var modelState = SuperResolution.modelState
+    @State private var isDownloadingModel = false
+
+    var body: some View {
+        Section {
+            Toggle("단축키로 기능 선택 열기", isOn: $hotKeys.isEnabled)
+            LabeledContent("단축키") {
+                HStack(spacing: 8) {
+                    Button(isRecording ? "키를 누르세요…" : hotKeys.shortcut.displayString) {
+                        isRecording ? stopRecording() : startRecording()
+                    }
+                    .monospaced()
+                    if hotKeys.shortcut != .defaultValue && !isRecording {
+                        Button("기본값") { hotKeys.shortcut = .defaultValue }
+                            .buttonStyle(.link)
+                    }
+                }
+            }
+            .disabled(!hotKeys.isEnabled)
+
+            if modelState != .unsupported {
+                LabeledContent("고화질 AI 모델") {
+                    switch modelState {
+                    case .ready:
+                        Label("준비됨", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .downloading:
+                        ProgressView().controlSize(.small)
+                    default:
+                        Button(isDownloadingModel ? "받는 중…" : "내려받기") { downloadModel() }
+                            .disabled(isDownloadingModel)
+                    }
+                }
+            }
+        } header: {
+            Text("빠른 실행")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if hotKeys.needsInputMonitoringPermission {
+                    // 보조키 하나만 쓰는 단축키는 키보드 입력을 지켜봐야 해서 '입력 모니터링' 허용이 필요하다
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("보조키 하나만 쓰는 단축키는 ‘입력 모니터링’ 허용이 필요해요.", systemImage: "lock.shield")
+                            .foregroundStyle(.orange)
+                        Text("파일패널은 이 보조키가 단독으로 눌렸는지만 확인하고, 입력한 내용은 읽거나 저장하지 않아요.")
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button("입력 모니터링 설정 열기") { hotKeys.openInputMonitoringSettings() }
+                                .buttonStyle(.link)
+                            Button("허용했어요, 다시 확인") { hotKeys.register() }
+                                .buttonStyle(.link)
+                        }
+                    }
+                } else if hotKeys.registrationFailed {
+                    Label("다른 앱이 이 단축키를 쓰고 있어요. 다른 키로 바꿔 주세요.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                } else if hotKeys.shortcut.blocksTyping {
+                    Label("‘\(hotKeys.shortcut.keyName)’ 키를 단독으로 쓰면 다른 앱에서 이 글자를 입력할 수 없어요. F1~F12 같은 기능 키나 보조키를 추천해요.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                Text("키 하나(F5 등), 보조키 하나(⌃ 등), 조합(⌃⌥Space 등) 모두 쓸 수 있어요. 단축키를 누르고 파일을 원하는 기능 위에 놓으면 돼요.")
+                    .foregroundStyle(.secondary)
+                if modelState == .needsDownload {
+                    Text("AI 모델을 받으면 고화질 변환이 더 선명해져요. 모델이 없으면 기본 방식으로 키워요.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+        }
+        .onDisappear(perform: stopRecording)
+    }
+
+    private func startRecording() {
+        isRecording = true
+        pendingModifier = nil
+        hotKeys.suspend()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            switch event.type {
+            case .keyDown:
+                pendingModifier = nil
+                if event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                    stopRecording() // esc 단독: 취소
+                } else {
+                    hotKeys.shortcut = Shortcut(event: event)
+                    stopRecording()
+                }
+                return nil
+            case .flagsChanged:
+                let flags = event.modifierFlags.intersection([.command, .option, .control, .shift, .function])
+                if Shortcut.modifierKeys[Int(event.keyCode)]?.flag == flags {
+                    // 보조키 하나만 눌림: 다른 키 없이 떼면 그 보조키를 단축키로
+                    pendingModifier = event.keyCode
+                } else if flags.isEmpty, let pending = pendingModifier, let shortcut = Shortcut(modifierKeyCode: pending) {
+                    hotKeys.shortcut = shortcut
+                    stopRecording()
+                } else {
+                    pendingModifier = nil
+                }
+                return event
+            default:
+                return event
+            }
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        if isRecording { hotKeys.register() }
+        isRecording = false
+        pendingModifier = nil
+    }
+
+    private func downloadModel() {
+        isDownloadingModel = true
+        Task {
+            try? await SuperResolution.downloadModel()
+            isDownloadingModel = false
+            modelState = SuperResolution.modelState
+        }
     }
 }
 
@@ -155,9 +317,9 @@ struct AboutSettingsView: View {
         return "버전 \(short) (\(build))"
     }
 
-    /// 받을 수 있는 형식 (HTML은 결과로만 만들 수 있다)
+    /// 받을 수 있는 형식
     private var inputSummary: (images: String, documents: String) {
-        let inputs = ImageFormat.allCases.filter { $0 != .html }
+        let inputs = ImageFormat.allCases
         let documents = inputs.filter { $0.isDocument || $0 == .pdf }
         let images = inputs.filter { !documents.contains($0) }
         return (images.map(\.displayName).joined(separator: ", "), documents.map(\.displayName).joined(separator: ", "))
@@ -175,7 +337,7 @@ struct AboutSettingsView: View {
                             .font(.title3.weight(.semibold))
                         Text(version)
                             .foregroundStyle(.secondary)
-                        Text("화면 가장자리나 메뉴 막대에서 바로 여는 파일 변환기")
+                        Text("파일 변환 · 배경 제거 · 고화질 변환을 한곳에서")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }

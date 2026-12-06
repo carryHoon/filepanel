@@ -5,13 +5,27 @@ import SwiftUI
 
 // MARK: - 단축키
 
-/// 전역 단축키 한 개 (키 코드 + 보조키)
+/// 전역 단축키 한 개. 세 가지 형태를 지원한다.
+/// - 조합키: ⌃⌥Space 처럼 보조키 + 키
+/// - 단일 키: F5, Z 처럼 키 하나
+/// - 보조키만: ⌃ 처럼 보조키 하나를 눌렀다 떼기
 struct Shortcut: Codable, Equatable {
     var keyCode: UInt32
     /// NSEvent.ModifierFlags의 원시값 (⌘⌥⌃⇧만)
     var modifiers: UInt
     /// 기록할 때 보인 글자 (예: "Space", "F")
     var keyName: String
+    /// 보조키 하나만 눌렀다 떼는 단축키인지 (예전에 저장한 값에는 없어서 옵셔널)
+    var isModifierOnly: Bool?
+
+    var modifierOnly: Bool { isModifierOnly == true }
+
+    /// 글자·숫자·띄어쓰기처럼 타이핑에 쓰는 키를 보조키 없이 지정했는지.
+    /// 이런 키는 다른 앱에서 그 글자를 입력할 수 없게 되므로 설정에서 경고한다.
+    var blocksTyping: Bool {
+        guard !modifierOnly, modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        return !Self.functionKeys.contains(Int(keyCode)) && ![kVK_Escape, kVK_Help, kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown].contains(Int(keyCode))
+    }
 
     /// 기본값 ⌃⌥Space: 시스템(Spotlight ⌘Space, 입력 소스 ⌃Space)·주요 앱과 겹치지 않는 조합
     static let defaultValue = Shortcut(
@@ -23,6 +37,7 @@ struct Shortcut: Codable, Equatable {
     var modifierFlags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiers) }
 
     var displayString: String {
+        if modifierOnly { return keyName }
         var text = ""
         if modifierFlags.contains(.control) { text += "⌃" }
         if modifierFlags.contains(.option) { text += "⌥" }
@@ -41,23 +56,48 @@ struct Shortcut: Codable, Equatable {
         return value
     }
 
-    /// 키 입력 이벤트로 단축키를 만든다. ⌘·⌥·⌃ 중 하나는 있어야 한다 (글자만으로는 타이핑과 겹침).
-    init?(event: NSEvent) {
+    /// 키 입력 이벤트로 단축키를 만든다 (보조키 없이 키 하나도 된다)
+    init(event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard !flags.intersection([.command, .option, .control]).isEmpty else { return nil }
         keyCode = UInt32(event.keyCode)
         modifiers = flags.rawValue
         keyName = Self.name(for: event)
     }
 
+    /// 보조키 하나만 눌렀다 뗀 것으로 단축키를 만든다
+    init?(modifierKeyCode: UInt16) {
+        guard let entry = Self.modifierKeys[Int(modifierKeyCode)] else { return nil }
+        keyCode = UInt32(modifierKeyCode)
+        modifiers = entry.flag.rawValue
+        keyName = entry.name
+        isModifierOnly = true
+    }
+
+    /// 보조키 키 코드 → (플래그, 표시 이름). 왼쪽·오른쪽 키를 같은 것으로 본다.
+    static let modifierKeys: [Int: (flag: NSEvent.ModifierFlags, name: String)] = [
+        kVK_Control: (.control, "⌃ Control"), kVK_RightControl: (.control, "⌃ Control"),
+        kVK_Option: (.option, "⌥ Option"), kVK_RightOption: (.option, "⌥ Option"),
+        kVK_Command: (.command, "⌘ Command"), kVK_RightCommand: (.command, "⌘ Command"),
+        kVK_Shift: (.shift, "⇧ Shift"), kVK_RightShift: (.shift, "⇧ Shift"),
+        kVK_Function: (.function, "fn"),
+    ]
+
     init(keyCode: UInt32, modifiers: UInt, keyName: String) {
         self.keyCode = keyCode
         self.modifiers = modifiers
         self.keyName = keyName
+        isModifierOnly = nil
     }
 
+    private static let functionKeys = [
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
+    ]
+
     private static func name(for event: NSEvent) -> String {
-        switch Int(event.keyCode) {
+        let code = Int(event.keyCode)
+        if let index = functionKeys.firstIndex(of: code) { return "F\(index + 1)" }
+        switch code {
         case kVK_Space: return "Space"
         case kVK_Return: return "↩"
         case kVK_Tab: return "⇥"
@@ -65,23 +105,17 @@ struct Shortcut: Codable, Equatable {
         case kVK_RightArrow: return "→"
         case kVK_UpArrow: return "↑"
         case kVK_DownArrow: return "↓"
-        case kVK_F1...kVK_F20 where event.specialKey != nil:
-            return event.charactersIgnoringModifiers.flatMap { _ in "F\(functionKeyNumber(event.keyCode))" } ?? "F"
-        default:
-            return (event.charactersIgnoringModifiers ?? "?").uppercased()
+        case kVK_Escape: return "esc"
+        default: return (event.charactersIgnoringModifiers ?? "?").uppercased()
         }
-    }
-
-    private static func functionKeyNumber(_ keyCode: UInt16) -> Int {
-        let codes = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
-                     kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
-        return (codes.firstIndex(of: Int(keyCode)) ?? 0) + 1
     }
 }
 
 /// 전역 단축키를 등록한다.
-/// Carbon의 RegisterEventHotKey는 샌드박스에서도 동작하고 '손쉬운 사용' 권한을 요구하지 않는다
-/// (다른 앱의 키 입력을 엿보는 게 아니라 이 조합 하나만 시스템에 예약하는 방식).
+/// - 일반 단축키(조합키·단일 키): Carbon의 RegisterEventHotKey. 샌드박스에서도 동작하고 권한이 필요 없다
+///   (다른 앱의 키 입력을 엿보는 게 아니라 이 키 하나만 시스템에 예약하는 방식).
+/// - 보조키만(⌃ 한 번 누르기 등): 시스템에 '예약'할 방법이 없어서 키보드 입력을 지켜봐야 하고,
+///   그래서 macOS의 '입력 모니터링' 권한이 필요하다. 이 경우에만 권한을 요청한다.
 @Observable
 final class HotKeyCenter {
     private static let shortcutKey = "QuickPickerShortcut"
@@ -105,10 +139,13 @@ final class HotKeyCenter {
 
     /// 다른 앱이 이미 같은 조합을 쓰고 있어 등록에 실패했는지
     private(set) var registrationFailed = false
+    /// 보조키 단축키를 쓰려면 '입력 모니터링' 권한이 필요한데 아직 허용되지 않았는지
+    private(set) var needsInputMonitoringPermission = false
 
     @ObservationIgnored var onPress: (() -> Void)?
     @ObservationIgnored private var hotKeyRef: EventHotKeyRef?
     @ObservationIgnored private var handlerRef: EventHandlerRef?
+    @ObservationIgnored private var modifierTap: ModifierTapMonitor?
 
     init() {
         let defaults = UserDefaults.standard
@@ -125,7 +162,21 @@ final class HotKeyCenter {
     func register() {
         unregister()
         registrationFailed = false
+        needsInputMonitoringPermission = false
         guard isEnabled else { return }
+
+        if shortcut.modifierOnly {
+            // 권한이 없으면 시스템 요청 창을 띄운다 (한 번만 뜨고, 이후엔 시스템 설정에서 켜야 한다)
+            guard CGPreflightListenEventAccess() || CGRequestListenEventAccess() else {
+                needsInputMonitoringPermission = true
+                return
+            }
+            let monitor = ModifierTapMonitor(flag: shortcut.modifierFlags) { [weak self] in self?.onPress?() }
+            registrationFailed = !monitor.start()
+            modifierTap = monitor
+            return
+        }
+
         installHandlerIfNeeded()
         let id = EventHotKeyID(signature: OSType(0x4650_4E4C), id: 1) // 'FPNL'
         let status = RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
@@ -135,6 +186,15 @@ final class HotKeyCenter {
     private func unregister() {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         hotKeyRef = nil
+        modifierTap?.stop()
+        modifierTap = nil
+    }
+
+    /// 시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링
+    func openInputMonitoringSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func installHandlerIfNeeded() {
@@ -147,6 +207,79 @@ final class HotKeyCenter {
             MainActor.assumeIsolated { center.onPress?() }
             return noErr
         }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &handlerRef)
+    }
+}
+
+/// 보조키 하나를 '단독으로' 눌렀다 떼는 것을 감지한다.
+/// 다른 키나 마우스와 함께 쓰면(⌃C, ⌃+클릭 등) 무시하고, 길게 누르다 떼도 무시한다.
+/// 키 입력 내용은 읽지 않고 보조키 상태 변화만 보며, 입력을 가로채지 않는 '듣기 전용'이다.
+final class ModifierTapMonitor {
+    private let flag: NSEvent.ModifierFlags
+    private let action: () -> Void
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var pressedAt: TimeInterval?
+
+    /// 이보다 오래 누르고 있다 떼면 단축키로 보지 않는다
+    private static let maxTapDuration: TimeInterval = 0.4
+
+    init(flag: NSEvent.ModifierFlags, action: @escaping () -> Void) {
+        self.flag = flag
+        self.action = action
+    }
+
+    func start() -> Bool {
+        let types: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (1 << CGEventMask($1.rawValue)) }
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, type, event, userInfo in
+                if let userInfo {
+                    let monitor = Unmanaged<ModifierTapMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+                    MainActor.assumeIsolated { monitor.handle(type, event) }
+                }
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else { return false }
+        self.tap = tap
+        source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
+    }
+
+    func stop() {
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        tap = nil
+        source = nil
+    }
+
+    private func handle(_ type: CGEventType, _ event: CGEvent) {
+        switch type {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            // 시스템이 탭을 잠시 끈 경우 다시 켠다
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        case .flagsChanged:
+            let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+                .intersection([.command, .option, .control, .shift, .function])
+            if flags == flag {
+                // 이 보조키만 눌린 상태로 막 들어옴
+                pressedAt = ProcessInfo.processInfo.systemUptime
+            } else if flags.isEmpty, let pressedAt,
+                      ProcessInfo.processInfo.systemUptime - pressedAt < Self.maxTapDuration {
+                self.pressedAt = nil
+                action()
+            } else {
+                // 다른 보조키가 섞이면 단독 누르기가 아니다
+                pressedAt = nil
+            }
+        default:
+            // 보조키를 누른 채 다른 키를 치거나 클릭하면 단축키가 아니다
+            pressedAt = nil
+        }
     }
 }
 
@@ -190,12 +323,14 @@ final class QuickPickerController {
         states = states.filter { $0.value == .working }
         installContent(in: panel)
 
-        // 마우스가 있는 화면 가운데, 약간 위쪽 (Spotlight와 비슷한 자리)
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        // 단축키를 누른 순간의 마우스 위치를 가운데로 띄운다 (화면 밖으로는 나가지 않게)
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         if let visible = screen?.visibleFrame {
             let size = Self.pickerSize
-            panel.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.midY + visible.height * 0.08,
-                                  width: size.width, height: size.height), display: true)
+            let x = min(max(mouse.x - size.width / 2, visible.minX + 8), visible.maxX - size.width - 8)
+            let y = min(max(mouse.y - size.height / 2, visible.minY + 8), visible.maxY - size.height - 8)
+            panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         }
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
@@ -220,22 +355,18 @@ final class QuickPickerController {
         }
     }
 
-    /// 타일을 클릭했을 때: 변환은 변환 카드로, 나머지는 파일 선택 창을 띄워 바로 처리
+    /// 타일을 클릭하거나 1·2·3을 눌렀을 때: 세 기능 모두 바로 파일 선택 창을 띄운다.
+    /// 배경 제거·고화질은 고르는 즉시 처리하고, 변환은 결과 형식을 골라야 해서 파일이 담긴 변환 카드로 넘어간다.
     func select(_ tool: FileTool) {
-        switch tool {
-        case .convert:
-            openConverter(with: [])
-        case .removeBackground, .upscale:
-            let open = NSOpenPanel()
-            open.allowsMultipleSelection = true
-            open.canChooseDirectories = false
-            open.allowedContentTypes = ImageFormat.allCases.filter { tool.accepts($0) }.map(\.utType)
-            open.message = "\(tool.title)할 이미지를 선택하세요"
-            NSApp.activate()
-            guard open.runModal() == .OK else { return }
-            panel?.makeKeyAndOrderFront(nil)
-            process(open.urls, with: tool)
-        }
+        let open = NSOpenPanel()
+        open.allowsMultipleSelection = true
+        open.canChooseDirectories = false
+        open.allowedContentTypes = ImageFormat.allCases.filter { tool.accepts($0) }.map(\.utType)
+        open.message = tool == .convert ? "변환할 파일을 선택하세요" : "\(tool.title)할 이미지를 선택하세요"
+        NSApp.activate()
+        guard open.runModal() == .OK, !open.urls.isEmpty else { return }
+        panel?.makeKeyAndOrderFront(nil)
+        drop(open.urls, on: tool)
     }
 
     func revealInFinder(_ files: [URL]) {
@@ -346,7 +477,9 @@ private final class QuickPickerPanel: NSPanel {
         isOpaque = false
         hasShadow = true
         hidesOnDeactivate = false
-        isMovableByWindowBackground = true
+        // 위치는 사용자가 끌어서 옮긴다 (WindowDragArea가 직접 이동을 시작한다)
+        isMovable = true
+        isMovableByWindowBackground = false
     }
 
     override var canBecomeKey: Bool { true }
@@ -355,15 +488,8 @@ private final class QuickPickerPanel: NSPanel {
         onCancel?()
     }
 
-    // 다른 창을 클릭해 포커스를 잃으면 닫는다 (파일 선택 창이 떠 있는 동안은 제외)
-    override func resignKey() {
-        super.resignKey()
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isVisible, NSApp.modalWindow == nil,
-                  !(NSApp.keyWindow is NSOpenPanel), NSApp.keyWindow !== self else { return }
-            self.onCancel?()
-        }
-    }
+    // 다른 곳을 클릭해도 닫지 않는다. Finder에서 파일을 끌어오려고 클릭하는 순간 닫혀 버렸기 때문이다.
+    // 닫기는 esc, 닫기 버튼, 단축키 다시 누르기로 한다.
 }
 
 /// 기능 선택 화면의 드롭 처리. 마우스가 있는 칸(왼쪽부터 변환·배경 제거·고화질)의 기능으로 보낸다.
@@ -449,9 +575,19 @@ private struct QuickPickerView: View {
                 Text("파일을 원하는 기능 위에 놓으세요")
                     .font(.headline)
                 Spacer()
-                Text("1 · 2 · 3 으로 선택 · esc 닫기")
+                Text("1 · 2 · 3 으로 선택 · 끌어서 이동")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+                Button {
+                    controller.close()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("닫기 (esc)")
             }
             HStack(spacing: 10) {
                 ForEach(Array(FileTool.allCases.enumerated()), id: \.element) { index, tool in
@@ -468,8 +604,24 @@ private struct QuickPickerView: View {
             }
         }
         .padding(16)
+        // 타일 바깥(제목줄·여백)을 잡고 끌면 창이 움직인다
+        .background { WindowDragArea() }
         .modifier(GlassCardBackground(cornerRadius: 22))
         .animation(.snappy(duration: 0.18), value: controller.targetedTool)
+    }
+}
+
+/// 잡고 끌면 창 전체가 움직이는 영역 (테두리 없는 창이라 제목 막대 대신 쓴다)
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
     }
 }
 
@@ -553,6 +705,7 @@ private struct QuickPickerConverterCard: View {
 
     var body: some View {
         ContentView()
+            .background { WindowDragArea() }
             .modifier(GlassCardBackground(cornerRadius: 20))
     }
 }

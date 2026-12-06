@@ -64,7 +64,6 @@ final class SaveLocation {
 
     /// 기본값(다운로드 폴더)으로 되돌린다
     func resetToDownloads() {
-        stopAccessing()
         UserDefaults.standard.removeObject(forKey: Self.bookmarkKey)
         folder = Self.downloadsFolder
         isCustom = false
@@ -79,7 +78,6 @@ final class SaveLocation {
         guard let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) else {
             return
         }
-        stopAccessing()
         UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey)
         folder = url
         isCustom = true
@@ -126,10 +124,6 @@ final class SaveLocation {
             }
         }
         return url
-    }
-
-    private func stopAccessing() {
-        // 변환기는 쓸 때마다 접근을 열고 닫으므로 여기서 따로 유지 중인 접근은 없다
     }
 }
 #endif

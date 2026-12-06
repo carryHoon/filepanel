@@ -70,6 +70,8 @@ final class EdgePanelController {
 
     /// 설정 창에서 메뉴 막대 아이콘 표시를 함께 다루기 위한 참조
     @ObservationIgnored weak var menuBar: MenuBarController?
+    /// 설정 창에서 단축키를 바꾸기 위한 참조
+    @ObservationIgnored weak var hotKeys: HotKeyCenter?
 
     /// 패널 안에서 탭이 카드 윗변으로부터 떨어진 거리.
     /// 탭이 화면 위/아래 끝으로 가면 카드는 화면 안에 머물고 탭만 카드 옆을 따라 움직인다.
@@ -468,6 +470,7 @@ private struct EdgePanelView: View {
         // 모양 밖으로는 아무것도 그려지지 않게 한다.
         ContentView()
             .environment(controller.dropModel)
+            .environment(\.openPanelSettings) { [controller] in controller.showSettings() }
             .frame(width: EdgePanelController.contentWidth, height: EdgePanelController.panelHeight, alignment: .top)
             .background {
                 ZStack {
