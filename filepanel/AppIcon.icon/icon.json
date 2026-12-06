@@ -1,15 +1,7 @@
 {
   "fill" : {
-    "solid" : "srgb:0.99608,0.99216,0.99216,1.00000"
+    "solid" : "srgb:0.99216,0.56863,0.13333,1.00000"
   },
-  "fill-specializations" : [
-    {
-      "appearance" : "dark",
-      "value" : {
-        "solid" : "srgb:0.11765,0.11765,0.12549,1.00000"
-      }
-    }
-  ],
   "groups" : [
     {
       "name" : "arrows",
@@ -31,19 +23,19 @@
       }
     },
     {
-      "name" : "panel",
+      "name" : "background",
       "layers" : [
         {
           "glass" : false,
-          "image-name" : "panel.png",
-          "name" : "panel"
+          "image-name" : "background.png",
+          "name" : "background"
         }
       ],
       "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
+        "kind" : "none",
+        "opacity" : 0
       },
-      "specular" : true,
+      "specular" : false,
       "translucency" : {
         "enabled" : false,
         "value" : 0
