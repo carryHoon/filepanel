@@ -1,7 +1,11 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PDFKit
 import UniformTypeIdentifiers
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// ImageIO 기반 이미지 변환기 (PDF 입력은 CGPDFDocument로 페이지를 렌더링)
 nonisolated enum ImageConverter {
@@ -17,8 +21,8 @@ nonisolated enum ImageConverter {
         }
     }
 
-    /// PDF 페이지를 이미지로 만들 때의 배율 (1 = 72dpi). 2면 144dpi로 화면에서 선명하다.
-    private static let pdfRenderScale: CGFloat = 2
+    /// PDF 페이지를 이미지로 만들 때의 배율 (1 = 72dpi). 300dpi는 인쇄 품질로, 작은 글자도 또렷하다.
+    private static let pdfRenderScale: CGFloat = 300 / 72
     /// 너무 큰 PDF 페이지가 메모리를 과하게 쓰지 않도록 한 변의 최대 픽셀
     private static let pdfMaxPixelSide: CGFloat = 8000
     /// 한 번에 이미지로 바꿀 PDF 최대 페이지 수 (실수로 수백 쪽 문서를 넣는 경우 대비)
@@ -35,23 +39,94 @@ nonisolated enum ImageConverter {
             if folderAccess { folder.stopAccessingSecurityScopedResource() }
         }
 
-        let pages = sourceFormat == .pdf ? try renderPDFPages(source) : [try loadImage(source)]
         let baseName = source.deletingPathExtension().lastPathComponent
 
-        return try pages.enumerated().map { index, page in
-            let name = pages.count > 1 ? "\(baseName)-\(index + 1)" : baseName
-            let destinationURL = uniqueURL(baseName: name, fileExtension: format.fileExtension, in: folder)
-            try write(page.image, properties: page.properties, as: format, to: destinationURL)
-            return destinationURL
+        #if canImport(AppKit)
+        // SVG → PDF는 래스터로 바꾸지 않고 벡터 그대로 옮긴다 (확대해도 선명)
+        if sourceFormat == .svg && format == .pdf {
+            let destinationURL = uniqueURL(baseName: baseName, fileExtension: "pdf", in: folder)
+            try writeVectorPDF(fromSVG: source, to: destinationURL)
+            return [destinationURL]
         }
+        #endif
+
+        if sourceFormat == .pdf {
+            return try convertPDFPages(source, baseName: baseName, to: format, into: folder)
+        }
+
+        let page = sourceFormat == .svg ? try rasterizeSVG(source) : try loadImage(source)
+        let destinationURL = uniqueURL(baseName: baseName, fileExtension: format.fileExtension, in: folder)
+        try write(page.image, properties: page.properties, as: format, to: destinationURL)
+        return [destinationURL]
+    }
+
+    /// PDF를 한 쪽씩 그려서 바로 저장한다. 300dpi 쪽 이미지는 장당 수십 MB라 한꺼번에 들고 있지 않는다.
+    private static func convertPDFPages(_ source: URL, baseName: String, to format: ImageFormat, into folder: URL) throws -> [URL] {
+        guard let document = PDFDocument(url: source), document.pageCount > 0 else {
+            throw ConversionError.unreadable
+        }
+        let pageCount = min(document.pageCount, pdfMaxPages)
+        var saved: [URL] = []
+        for index in 0..<pageCount {
+            try autoreleasepool {
+                guard let page = document.page(at: index) else { throw ConversionError.unreadable }
+                let box = page.bounds(for: .cropBox)
+                let longSide = max(box.width, box.height, 1)
+                guard let image = render(page, scale: min(pdfRenderScale, pdfMaxPixelSide / longSide)) else {
+                    throw ConversionError.unreadable
+                }
+                let name = pageCount > 1 ? "\(baseName)-\(index + 1)" : baseName
+                let destinationURL = uniqueURL(baseName: name, fileExtension: format.fileExtension, in: folder)
+                // 300dpi로 표시되게 해상도 정보를 같이 저장한다 (인쇄·문서 앱에서 원래 종이 크기로 보임)
+                let properties: [CFString: Any] = [kCGImagePropertyDPIWidth: 300, kCGImagePropertyDPIHeight: 300]
+                try write(image, properties: properties, as: format, to: destinationURL)
+                saved.append(destinationURL)
+            }
+        }
+        return saved
+    }
+
+    /// PDF 한 쪽을 흰 종이 위에 그린 이미지. PDFKit으로 그려서 양식 입력값·주석(메모, 서명)도 함께 나온다.
+    static func render(_ page: PDFPage, scale: CGFloat) -> CGImage? {
+        let box = page.bounds(for: .cropBox)
+        // 페이지 회전(90/270도)을 반영한 실제 보이는 크기
+        let rotated = page.rotation % 180 != 0
+        let pageSize = rotated ? CGSize(width: box.height, height: box.width) : box.size
+        let width = max(Int((pageSize.width * scale).rounded()), 1)
+        let height = max(Int((pageSize.height * scale).rounded()), 1)
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+
+        // 문서는 흰 종이 위에 그려진다고 가정한다 (투명 배경이면 글자가 안 보이는 경우가 많음)
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.interpolationQuality = .high
+        context.setShouldAntialias(true)
+        context.setAllowsFontSmoothing(false)
+        context.setShouldSubpixelPositionFonts(true)
+        context.scaleBy(x: scale, y: scale)
+        // PDFKit의 draw는 쪽 회전과 원점 이동을 직접 처리한다
+        page.draw(with: .cropBox, to: context)
+        return context.makeImage()
     }
 
     // MARK: - 읽기
 
-    private struct LoadedImage {
+    struct LoadedImage {
         let image: CGImage
         /// 원본 메타데이터 (촬영 정보, 색 프로필 등). 회전 정보는 이미 픽셀에 반영했으므로 뺀다.
         let properties: [CFString: Any]
+    }
+
+    /// 배경 제거·고화질 변환용으로 이미지를 회전까지 반영해 읽는다 (SVG는 래스터로 그린다)
+    static func loadForProcessing(_ url: URL, format: ImageFormat) throws -> LoadedImage {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        return format == .svg ? try rasterizeSVG(url) : try loadImage(url)
     }
 
     private static func loadImage(_ url: URL) throws -> LoadedImage {
@@ -87,47 +162,63 @@ nonisolated enum ImageConverter {
         return LoadedImage(image: image, properties: properties)
     }
 
-    /// PDF의 각 페이지를 흰 배경 이미지로 렌더링한다
-    private static func renderPDFPages(_ url: URL) throws -> [LoadedImage] {
-        guard let document = CGPDFDocument(url as CFURL), document.numberOfPages > 0,
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+    /// SVG를 래스터로 그릴 때 한 변의 최소/최대 픽셀. 아이콘처럼 작은 SVG도 선명하게 키워서 그린다.
+    private static let svgMinPixelSide: CGFloat = 2048
+    private static let svgMaxPixelSide: CGFloat = 8192
+
+    #if canImport(AppKit)
+    private static func loadSVG(_ url: URL) throws -> (image: NSImage, size: CGSize) {
+        guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else {
             throw ConversionError.unreadable
         }
+        return (image, image.size)
+    }
 
-        let pageCount = min(document.numberOfPages, pdfMaxPages)
-        return try (1...pageCount).map { pageNumber in
-            guard let page = document.page(at: pageNumber) else { throw ConversionError.unreadable }
-
-            // 페이지 회전(90/270도)을 반영한 실제 보이는 크기
-            let box = page.getBoxRect(.cropBox)
-            let rotated = page.rotationAngle % 180 != 0
-            let pageSize = rotated ? CGSize(width: box.height, height: box.width) : box.size
-            let scale = min(pdfRenderScale, pdfMaxPixelSide / max(pageSize.width, pageSize.height, 1))
-            let width = max(Int(pageSize.width * scale), 1)
-            let height = max(Int(pageSize.height * scale), 1)
-
-            guard let context = CGContext(
+    /// SVG를 투명 배경 비트맵으로 그린다
+    private static func rasterizeSVG(_ url: URL) throws -> LoadedImage {
+        let (svg, size) = try loadSVG(url)
+        let longSide = max(size.width, size.height)
+        let scale = min(max(svgMinPixelSide / longSide, 1), svgMaxPixelSide / longSide)
+        let width = max(Int(size.width * scale), 1)
+        let height = max(Int(size.height * scale), 1)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
                 data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                 space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { throw ConversionError.unreadable }
-
-            // 문서는 흰 종이 위에 그려진다고 가정한다 (투명 배경이면 글자가 안 보이는 경우가 많음)
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            context.interpolationQuality = .high
-            context.scaleBy(x: scale, y: scale)
-            // getDrawingTransform은 확대를 하지 않으므로, 배율은 위에서 따로 적용하고 회전·위치만 맡긴다
-            context.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: pageSize), rotate: 0, preserveAspectRatio: true))
-            context.drawPDFPage(page)
-
-            guard let image = context.makeImage() else { throw ConversionError.unreadable }
-            return LoadedImage(image: image, properties: [:])
-        }
+              ) else { throw ConversionError.unreadable }
+        context.interpolationQuality = .high
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        svg.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let image = context.makeImage() else { throw ConversionError.unreadable }
+        return LoadedImage(image: image, properties: [:])
     }
+
+    /// SVG를 원래 크기의 PDF 한 쪽에 벡터로 그린다
+    private static func writeVectorPDF(fromSVG url: URL, to destination: URL) throws {
+        let (svg, size) = try loadSVG(url)
+        var mediaBox = CGRect(origin: .zero, size: size)
+        guard let context = CGContext(destination as CFURL, mediaBox: &mediaBox, nil) else {
+            throw ConversionError.unwritable
+        }
+        context.beginPDFPage(nil)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        svg.draw(in: mediaBox)
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.closePDF()
+    }
+    #else
+    private static func rasterizeSVG(_ url: URL) throws -> LoadedImage {
+        throw ConversionError.unreadable
+    }
+    #endif
 
     // MARK: - 쓰기
 
-    private static func write(_ image: CGImage, properties: [CFString: Any], as format: ImageFormat, to url: URL) throws {
+    static func write(_ image: CGImage, properties: [CFString: Any], as format: ImageFormat, to url: URL) throws {
         var image = image
         if !format.supportsAlpha, let flattened = flattenedOnWhite(image) {
             image = flattened

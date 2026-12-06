@@ -25,6 +25,10 @@ nonisolated enum DocxParagraphs {
         var firstLineChars: Double?
         var hangingChars: Double?
         var justification: String?
+        /// 문단의 한글(동아시아) 글꼴 이름. 줄 높이 계산에 쓴다.
+        var fontName: String?
+        /// 스타일에 지정된 글자 크기 (반 포인트 단위, 22 = 11pt)
+        var fontSize: Double?
 
         /// 위에 덮어쓸 값이 있는 항목만 덮어쓴다 (Word의 서식 상속 방식)
         mutating func merge(_ other: Properties) {
@@ -39,6 +43,8 @@ nonisolated enum DocxParagraphs {
             leftChars = other.leftChars ?? leftChars
             rightChars = other.rightChars ?? rightChars
             justification = other.justification ?? justification
+            fontName = other.fontName ?? fontName
+            fontSize = other.fontSize ?? fontSize
             // 첫 줄 들여쓰기와 내어쓰기는 둘 중 하나만 유효하다. 새로 지정된 쪽이 이전 것을 대신한다.
             if other.firstLine != nil || other.firstLineChars != nil || other.hanging != nil || other.hangingChars != nil {
                 firstLine = other.firstLine
@@ -53,6 +59,8 @@ nonisolated enum DocxParagraphs {
         var styleID: String?
         var properties = Properties()
         var text = ""
+        /// 글자 묶음(run)마다 직접 지정된 크기. nil이면 스타일·문서 기본값을 물려받는다.
+        var runSizes: [Double?] = []
     }
 
     private struct Style {
@@ -67,6 +75,10 @@ nonisolated enum DocxParagraphs {
         let paragraphs = DocumentParser.parse(documentXML)
         guard !paragraphs.isEmpty else { return content }
         let styles = archive.file(named: "word/styles.xml").map(StylesParser.parse) ?? StylesParser.Result()
+        // 한국어판 Word 문서에 흔한 호환 옵션: '반자/전자 문자 너비 맞춤'
+        let balancesWidths = archive.file(named: "word/settings.xml")
+            .flatMap { String(data: $0, encoding: .utf8) }?
+            .contains("balanceSingleByteDoubleByteWidth") ?? false
 
         let result = NSMutableAttributedString(attributedString: content)
         let string = result.string as NSString
@@ -80,6 +92,7 @@ nonisolated enum DocxParagraphs {
             cursor = index + 1
 
             var properties = styles.defaults
+            properties.fontSize = nil
             for style in styleChain(paragraphs[index].styleID ?? styles.defaultStyleID, in: styles.styles) {
                 properties.merge(style.properties)
             }
@@ -87,35 +100,115 @@ nonisolated enum DocxParagraphs {
 
             let styleRange = enclosingRange.length > 0 ? enclosingRange : range
             guard styleRange.length > 0 else { return }
-            let fontSize = (result.attribute(.font, at: styleRange.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 11
+
+            // macOS 문서 엔진은 크기를 직접 지정하지 않은 글자를 문서 기본 크기 대신 12pt로 읽는다.
+            // 물려받아야 할 크기(스타일 → 문서 기본값, 둘 다 없으면 Word 기본 10pt)로 바로잡는다.
+            let runSizes = paragraphs[index].runSizes
+            let inherited = CGFloat(properties.fontSize ?? styles.defaultSize ?? 20) / 2
+            if runSizes.contains(where: { $0 == nil }), !runSizes.contains(where: { $0 == 24 }), inherited != 12 {
+                result.enumerateAttribute(.font, in: styleRange) { value, fontRange, _ in
+                    guard let font = value as? NSFont, font.pointSize == 12 else { return }
+                    result.addAttribute(.font, value: font.withSize(inherited), range: fontRange)
+                }
+            }
+            // Word는 한 줄에서 가장 큰 글자를 기준으로 줄 높이를 정한다
+            var largestFont: NSFont?
+            result.enumerateAttribute(.font, in: styleRange) { value, _, _ in
+                if let font = value as? NSFont, font.pointSize > (largestFont?.pointSize ?? 0) { largestFont = font }
+            }
+            let font = largestFont ?? NSFont.systemFont(ofSize: 11)
             let current = (result.attribute(.paragraphStyle, at: styleRange.location, effectiveRange: nil) as? NSParagraphStyle) ?? .default
             guard let style = current.mutableCopy() as? NSMutableParagraphStyle else { return }
-            apply(properties, to: style, fontSize: fontSize)
+            apply(properties, to: style, font: font)
             result.addAttribute(.paragraphStyle, value: style, range: styleRange)
+        }
+        matchWindowsHangulWidths(in: result)
+        if balancesWidths {
+            balanceSingleByteWidths(in: result)
         }
         return result
     }
 
+    /// Word의 '반자/전자 문자 너비 맞춤': 띄어쓰기를 전각 폭(1em)의 절반으로 넓힌다.
+    /// 이 옵션이 켜진 문서는 Word에서 띄어쓰기가 넓게 보이고 한 줄에 들어가는 글자 수가 적다.
+    /// 글자 사이 간격(kern)으로 넓히면 PDF에서 글자를 복사할 때 띄어쓰기가 여러 개로 붙여져서,
+    /// 띄어쓰기 글자 자체의 폭을 늘린다(expansion).
+    private static func balanceSingleByteWidths(in text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let font = value as? NSFont, let width = advance(of: 0x20, in: font as CTFont), width > 0 else { return }
+            let factor = font.pointSize / 2 / width
+            guard factor > 1.01 else { return }
+            for offset in 0..<range.length where string.character(at: range.location + offset) == 0x20 {
+                text.addAttribute(.expansion, value: log(factor), range: NSRange(location: range.location + offset, length: 1))
+            }
+        }
+    }
+
+    /// Mac용과 Windows용 글꼴 파일의 한글 폭이 달라 Word와 줄바꿈 위치가 어긋나는 글꼴.
+    /// 값은 Word로 변환한 PDF에서 잰 한글 한 글자 폭(em)이다. (나눔고딕: Windows 1.0em, Mac 0.94em)
+    private static let windowsHangulAdvance: [String: CGFloat] = ["nanumgothic": 1.0]
+
+    /// 한글 글자 폭을 Windows용 글꼴과 같게 맞춘다 (글자 모양은 그대로 두고 글자 사이만 조금 띄운다)
+    private static func matchWindowsHangulWidths(in text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let font = value as? NSFont,
+                  let family = font.familyName?.lowercased().replacingOccurrences(of: " ", with: ""),
+                  let target = windowsHangulAdvance.first(where: { family.hasPrefix($0.key) })?.value,
+                  let width = advance(of: 0xAC00, in: font as CTFont) else { return }
+            let extra = target * font.pointSize - width
+            guard extra > 0.01 else { return }
+            for offset in 0..<range.length {
+                let location = range.location + offset
+                guard (0xAC00...0xD7A3).contains(string.character(at: location)) else { continue }
+                // 기존 자간(kern)이 있으면 더해서 원본의 자간 설정을 유지한다
+                let current = (text.attribute(.kern, at: location, effectiveRange: nil) as? CGFloat) ?? 0
+                text.addAttribute(.kern, value: current + extra, range: NSRange(location: location, length: 1))
+            }
+        }
+    }
+
+    private static func advance(of character: UniChar, in font: CTFont) -> CGFloat? {
+        var character = character
+        var glyph: CGGlyph = 0
+        guard CTFontGetGlyphsForCharacters(font, &character, &glyph, 1), glyph != 0 else { return nil }
+        var size = CGSize.zero
+        CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, &size, 1)
+        return size.width
+    }
+
     /// Word 단위를 TextKit 문단 스타일로 옮긴다
-    private static func apply(_ properties: Properties, to style: NSMutableParagraphStyle, fontSize: CGFloat) {
+    private static func apply(_ properties: Properties, to style: NSMutableParagraphStyle, font: NSFont) {
+        let fontSize = font.pointSize
         func points(_ twips: Double?) -> CGFloat? { twips.map { CGFloat($0) / 20 } }
         // 'n글자' 단위(1/100글자)는 글자 크기를 한 글자 폭으로 본다 (한글은 정사각형 글자)
         func chars(_ hundredths: Double?) -> CGFloat? { hundredths.map { CGFloat($0) / 100 * fontSize } }
 
-        // 줄 간격: auto는 '한 줄의 몇 배'(240 = 1배), exact는 고정, atLeast는 최소 높이
-        if let line = properties.line, line > 0 {
-            switch properties.lineRule ?? "auto" {
-            case "exact":
-                style.minimumLineHeight = CGFloat(line) / 20
-                style.maximumLineHeight = CGFloat(line) / 20
-                style.lineHeightMultiple = 0
-            case "atLeast":
-                style.minimumLineHeight = CGFloat(line) / 20
-                style.lineHeightMultiple = 0
-            default:
-                style.lineHeightMultiple = CGFloat(line) / 240
-            }
+        // 줄 간격: auto는 'Word 기준 한 줄'의 몇 배(240 = 1배), exact는 고정, atLeast는 최소 높이.
+        // Word의 한 줄 높이는 글꼴마다 다르고 macOS와도 다르다 (예: 나눔고딕은 Word에서 글자 크기의 약 1.7배).
+        // 그래서 TextKit의 배수 대신 Word 기준 높이를 계산해 고정한다.
+        let single = wordSingleLineHeight(font: font, declaredName: properties.fontName)
+        let line = properties.line.flatMap { $0 > 0 ? CGFloat($0) : nil }
+        switch properties.lineRule ?? "auto" {
+        case "exact" where line != nil:
+            style.minimumLineHeight = line! / 20
+            style.maximumLineHeight = line! / 20
+            style.lineSpacing = 0
+        case "atLeast" where line != nil:
+            style.minimumLineHeight = max(line! / 20, single)
+            style.maximumLineHeight = 0
+            style.lineSpacing = 0
+        default:
+            // Word는 늘어난 간격을 글자 아래에 둔다. TextKit은 줄 높이를 늘리면 글자 위에 두므로,
+            // 줄 높이는 '한 줄'로 고정하고 늘어난 만큼은 줄 사이 간격(lineSpacing)으로 아래에 붙인다.
+            let height = single * (line ?? 240) / 240
+            let lineHeight = min(single, height)
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+            style.lineSpacing = max(height - single, 0)
         }
+        style.lineHeightMultiple = 0
 
         // 문단 앞뒤 간격 ('줄 단위' 값이 있으면 그쪽이 우선)
         let lineHeight = fontSize * 1.2
@@ -142,6 +235,35 @@ nonisolated enum DocxParagraphs {
         case "left", "start": style.alignment = .left
         default: break
         }
+    }
+
+    /// Word가 '한 줄(1배)'로 쓰는 높이.
+    /// Windows 글꼴 정보(winAscent+winDescent)를 쓰는 Word 방식을 따르고, Mac 판과 Windows 판 글꼴의
+    /// 정보가 달라 차이가 큰 한글 글꼴은 Word로 실제 변환한 결과에서 잰 값을 쓴다.
+    private static func wordSingleLineHeight(font: NSFont, declaredName: String?) -> CGFloat {
+        let size = font.pointSize
+        let name = (declaredName ?? font.familyName ?? font.fontName).lowercased()
+        if name.contains("나눔고딕") || name.contains("nanumgothic") || name.contains("nanum gothic") {
+            return size * 1.705
+        }
+        if name.contains("맑은") || name.contains("malgun") {
+            return size * 1.33
+        }
+        // 이 Mac에 없는 글꼴이라 Times로 대체됐으면 글꼴 정보가 의미 없으므로 일반적인 값을 쓴다
+        if font.familyName == "Times" {
+            return size * 1.2
+        }
+        let ctFont = font as CTFont
+        if let table = CTFontCopyTable(ctFont, CTFontTableTag(kCTFontTableOS2), []) as Data?, table.count >= 78 {
+            let bytes = [UInt8](table)
+            let ascent = Int(bytes[74]) << 8 | Int(bytes[75])
+            let descent = Int(bytes[76]) << 8 | Int(bytes[77])
+            let unitsPerEm = CGFloat(CTFontGetUnitsPerEm(ctFont))
+            if ascent + descent > 0, unitsPerEm > 0 {
+                return CGFloat(ascent + descent) / unitsPerEm * size
+            }
+        }
+        return ceil(font.ascender - font.descender + font.leading)
     }
 
     private static func styleChain(_ id: String?, in styles: [String: Style]) -> [Style] {
@@ -212,12 +334,23 @@ nonisolated enum DocxParagraphs {
                 inParagraphProperties = true
             case "w:rPr":
                 inRunProperties = true
+            case "w:r" where !inParagraphProperties:
+                if !stack.isEmpty { stack[stack.count - 1].runSizes.append(nil) }
+            case "w:sz" where inRunProperties && !inParagraphProperties:
+                if !stack.isEmpty, !stack[stack.count - 1].runSizes.isEmpty {
+                    stack[stack.count - 1].runSizes[stack[stack.count - 1].runSizes.count - 1] = attributes["w:val"].flatMap(Double.init)
+                }
             case "w:t":
                 inText = true
             case "w:tab":
                 if !inParagraphProperties, !stack.isEmpty { stack[stack.count - 1].text += "\t" }
             case "w:pStyle" where inParagraphProperties && !inRunProperties:
                 if !stack.isEmpty { stack[stack.count - 1].styleID = attributes["w:val"] }
+            case "w:rFonts" where inRunProperties && !inParagraphProperties:
+                // 문단에서 처음 나오는 글자의 한글 글꼴 (없으면 영문 글꼴)
+                if !stack.isEmpty, stack[stack.count - 1].properties.fontName == nil {
+                    stack[stack.count - 1].properties.fontName = attributes["w:eastAsia"] ?? attributes["w:ascii"]
+                }
             case "w:spacing", "w:ind", "w:jc":
                 // 문단 서식 안의 값만 (글자 서식 w:rPr 안의 spacing은 자간이라 다른 뜻)
                 if inParagraphProperties && !inRunProperties && !stack.isEmpty {
@@ -254,12 +387,15 @@ nonisolated enum DocxParagraphs {
             var defaults = Properties()
             var styles: [String: Style] = [:]
             var defaultStyleID: String?
+            /// 문서 기본 글자 크기 (반 포인트)
+            var defaultSize: Double?
         }
 
         private var result = Result()
         private var currentID: String?
         private var currentStyle = Style()
         private var inDefaults = false
+        private var inRunDefaults = false
         private var inParagraphProperties = false
         private var inRunProperties = false
 
@@ -275,6 +411,15 @@ nonisolated enum DocxParagraphs {
             switch name {
             case "w:pPrDefault":
                 inDefaults = true
+            case "w:rPrDefault":
+                inRunDefaults = true
+            case "w:sz" where inRunProperties:
+                let size = attributes["w:val"].flatMap(Double.init)
+                if inRunDefaults {
+                    result.defaultSize = size
+                } else if currentID != nil {
+                    currentStyle.properties.fontSize = size
+                }
             case "w:style" where attributes["w:type"] == "paragraph":
                 currentID = attributes["w:styleId"]
                 currentStyle = Style()
@@ -283,6 +428,8 @@ nonisolated enum DocxParagraphs {
                 }
             case "w:basedOn" where currentID != nil:
                 currentStyle.basedOn = attributes["w:val"]
+            case "w:rFonts" where currentID != nil && inRunProperties:
+                currentStyle.properties.fontName = attributes["w:eastAsia"] ?? attributes["w:ascii"]
             case "w:pPr":
                 inParagraphProperties = true
             case "w:rPr":
@@ -303,6 +450,8 @@ nonisolated enum DocxParagraphs {
             switch name {
             case "w:pPrDefault":
                 inDefaults = false
+            case "w:rPrDefault":
+                inRunDefaults = false
             case "w:style":
                 if let currentID { result.styles[currentID] = currentStyle }
                 currentID = nil

@@ -6,14 +6,16 @@ import UniformTypeIdentifiers
 /// 변환에 사용할 수 있는 형식 (이미지 + 문서).
 /// 이미지는 ImageIO(+ PDF는 CGPDFDocument), 워드 계열 문서는 macOS 내장 문서 엔진(NSAttributedString)으로 처리한다.
 nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
-    // 일반
-    case png, jpeg, heic, heif, avif, webp, jpegXL, tiff, gif, bmp
+    // 일반 (JPG와 JPEG는 같은 형식이고 확장자만 다르다)
+    case png, jpeg, jpg, heic, heif, avif, webp, jpegXL, tiff, gif, bmp, svg
     // 문서
-    case pdf, docx, doc, rtf, odt, txt, html
+    case pdf, docx, doc, rtf, odt, txt, html, markdown, webArchive, rtfd
     // 전문가용
-    case raw, psd, jpeg2000, openEXR, tga, radiance, sgi, pbm, pict
+    case raw, psd, jpeg2000, openEXR, tga, radiance, sgi, pbm, pict, dicom, mpo, avci, heics
+    // 게임·3D 텍스처
+    case ktx, ktx2, astc, dds, pvr
     // 아이콘
-    case ico, icns
+    case ico, icns, cur
 
     var id: Self { self }
 
@@ -24,6 +26,9 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
         case .openEXR: "OpenEXR"
         case .radiance: "HDR"
         case .raw: "RAW"
+        case .markdown: "Markdown"
+        case .webArchive: "웹 아카이브"
+        case .dicom: "DICOM"
         default: rawValue.uppercased()
         }
     }
@@ -31,7 +36,7 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
     var utType: UTType {
         switch self {
         case .png: .png
-        case .jpeg: .jpeg
+        case .jpeg, .jpg: .jpeg
         case .heic: .heic
         case .heif: .heif
         case .avif: Self.type("public.avif")
@@ -40,6 +45,7 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
         case .tiff: .tiff
         case .gif: .gif
         case .bmp: .bmp
+        case .svg: .svg
         case .pdf: .pdf
         case .docx: Self.type("org.openxmlformats.wordprocessingml.document")
         case .doc: Self.type("com.microsoft.word.doc")
@@ -47,6 +53,9 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
         case .odt: Self.type("org.oasis-open.opendocument.text")
         case .txt: .plainText
         case .html: .html
+        case .markdown: Self.type("net.daringfireball.markdown")
+        case .webArchive: .webArchive
+        case .rtfd: .rtfd
         // 카메라 RAW는 제조사별 형식(ARW, CR3, NEF, DNG…)이 모두 이 타입을 따른다
         case .raw: .rawImage
         case .psd: Self.type("com.adobe.photoshop-image")
@@ -57,8 +66,18 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
         case .sgi: Self.type("com.sgi.sgi-image")
         case .pbm: Self.type("public.pbm")
         case .pict: Self.type("com.apple.pict")
+        case .dicom: Self.type("org.nema.dicom")
+        case .mpo: Self.type("public.mpo-image")
+        case .avci: Self.type("public.avci")
+        case .heics: Self.type("public.heics")
+        case .ktx: Self.type("org.khronos.ktx")
+        case .ktx2: Self.type("org.khronos.ktx2")
+        case .astc: Self.type("org.khronos.astc")
+        case .dds: Self.type("com.microsoft.dds")
+        case .pvr: Self.type("public.pvr")
         case .ico: .ico
         case .icns: .icns
+        case .cur: Self.type("com.microsoft.cur")
         }
     }
 
@@ -67,24 +86,33 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
         // 일반 텍스트 타입의 기본 확장자는 'txt'가 아닐 수 있어 고정한다
         case .txt: "txt"
         case .html: "html"
+        case .jpg: "jpg"
+        case .jpeg: "jpeg"
         default: utType.preferredFilenameExtension ?? rawValue
         }
     }
 
     /// 워드 계열 문서 (macOS 내장 문서 엔진으로 읽고 쓴다)
     var isDocument: Bool {
-        Self.documentFormats.contains(self)
+        Self.documentInputs.contains(self)
     }
 
+    /// 결과로 만들 수 있는 문서 형식
     static let documentFormats: [ImageFormat] = [.docx, .doc, .rtf, .odt, .txt, .html]
 
-    /// 입력으로 받는 문서. HTML 읽기는 메인 스레드에서만 가능해 변환 중(백그라운드) 멈춤 위험이 있어 입력에서 뺐다.
-    private static let documentInputs: [ImageFormat] = [.docx, .doc, .rtf, .odt, .txt]
+    /// 입력으로 받는 문서. Markdown·웹 아카이브·RTFD는 읽기만 한다.
+    /// 판별은 앞에서부터 하므로 일반 텍스트(.txt)는 Markdown·HTML보다 뒤에 둔다 (둘 다 텍스트의 하위 형식).
+    static let documentInputs: [ImageFormat] = [.docx, .doc, .rtfd, .rtf, .odt, .markdown, .html, .webArchive, .txt]
+
+    /// JPG·JPEG처럼 이름만 다르고 내용은 같은 형식인지 (같으면 변환할 필요가 없다)
+    func isSameEncoding(as other: ImageFormat) -> Bool {
+        self == other || (utType == other.utType && !isDocument && !other.isDocument)
+    }
 
     /// 투명도를 저장할 수 없는 형식은 흰 배경으로 합성해서 저장한다
     var supportsAlpha: Bool {
         switch self {
-        case .jpeg, .pbm: false
+        case .jpeg, .jpg, .pbm: false
         default: true
         }
     }
@@ -92,7 +120,7 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
     /// 손실 압축 품질을 적용할 형식
     var isLossy: Bool {
         switch self {
-        case .jpeg, .heic, .heif, .avif, .jpeg2000: true
+        case .jpeg, .jpg, .heic, .heif, .avif, .jpeg2000: true
         default: false
         }
     }
@@ -121,25 +149,38 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
 
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let identifier = CGImageSourceGetType(source) as String?,
-           let type = UTType(identifier) {
-            return match(type)
+           let type = UTType(identifier),
+           let format = match(type) {
+            // 내용은 같은 JPEG이어도 이름이 .jpg면 JPG로 보여준다
+            if format == .jpeg && url.pathExtension.lowercased() == "jpg" { return .jpg }
+            return format
         }
         // ImageIO가 모르는 PDF 변형도 PDF 렌더러로 열리면 PDF로 본다
-        if let document = CGPDFDocument(url as CFURL), document.numberOfPages > 0 {
+        if hasPDFHeader(url), let document = CGPDFDocument(url as CFURL), document.numberOfPages > 0 {
             return .pdf
         }
         // 워드 계열 문서는 이미지처럼 내용으로 판별할 방법이 없어 파일 종류(확장자)로 판단한다.
         // 실제로 열리는지는 변환할 때 확인하고, 안 열리면 실패로 알려준다.
         let type = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)
             ?? UTType(filenameExtension: url.pathExtension)
-        if let type, let document = documentInputs.first(where: { type.conforms(to: $0.utType) }) {
-            return document
-        }
-        return nil
+        guard let type else { return nil }
+        // SVG는 ImageIO가 못 읽지만 macOS 그림 엔진(NSImage)으로 벡터 그대로 그릴 수 있다
+        if type.conforms(to: .svg) { return .svg }
+        return documentInputs.first { type.conforms(to: $0.utType) }
+    }
+
+    /// 앞부분에 '%PDF' 표시가 있는지 (PDF가 아닌 파일을 PDF 엔진으로 열어 오류 기록이 남는 것을 막는다)
+    private static func hasPDFHeader(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 1024)) ?? Data()
+        return head.range(of: Data("%PDF".utf8)) != nil
     }
 
     /// 판별 우선순위: RAW(일부 RAW는 TIFF 기반이라 TIFF로 오인되지 않게 먼저), HEIC(HEIF의 하위 형식) 순
-    private static let detectionOrder: [ImageFormat] = [.raw, .heic] + allCases.filter { $0 != .raw && $0 != .heic }
+    private static let detectionOrder: [ImageFormat] = [.raw, .heic, .heics, .avci] + allCases.filter {
+        ![.raw, .heic, .heics, .avci, .jpg].contains($0) && !$0.isDocument
+    }
 
     private static func match(_ type: UTType) -> ImageFormat? {
         detectionOrder.first { type.conforms(to: $0.utType) }
@@ -149,9 +190,10 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
 
     /// 결과 형식 메뉴의 분류와 순서
     private static let allOutputSections: [(title: String, formats: [ImageFormat])] = [
-        ("일반", [.png, .jpeg, .heic, .avif, .tiff, .gif, .bmp]),
+        ("일반", [.png, .jpg, .jpeg, .heic, .avif, .tiff, .gif, .bmp]),
         ("문서", [.pdf, .docx, .doc, .rtf, .odt, .txt, .html]),
-        ("전문가용", [.psd, .jpeg2000, .openEXR, .tga]),
+        ("전문가용", [.psd, .jpeg2000, .openEXR, .tga, .pbm]),
+        ("게임·3D 텍스처", [.ktx, .ktx2, .astc]),
         ("아이콘", [.ico, .icns]),
     ]
 
@@ -160,6 +202,11 @@ nonisolated enum ImageFormat: String, CaseIterable, Identifiable {
         let writable = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
         return Set(allOutputSections.flatMap(\.formats).filter { !$0.isDocument && writable.contains($0.utType.identifier) })
     }()
+
+    /// 이 Mac에서 이 형식으로 이미지를 저장할 수 있는지
+    static func canWrite(_ format: ImageFormat) -> Bool {
+        writableImageOutputs.contains(format)
+    }
 
     /// 이 형식의 파일로 만들 수 있는 결과 형식
     var allowedOutputs: Set<ImageFormat> {

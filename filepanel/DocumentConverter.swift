@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Compression
 import PDFKit
 import Vision
 
@@ -27,9 +28,11 @@ nonisolated enum DocumentConverter {
     }
 
     /// 읽은 문서와 원본의 쪽 설정 (용지 크기·여백)
-    private struct Document {
+    /// 만든 뒤에는 바꾸지 않으므로 스레드 사이에 넘겨도 안전하다 (HTML은 메인 스레드에서 읽어 넘겨받는다)
+    private struct Document: @unchecked Sendable {
         var content: NSAttributedString
         var layout: PageLayout
+        var fonts = FontHints()
     }
 
     /// 쪽 설정. 원본에 정보가 없으면 A4·2.54cm(Word 기본값)를 쓴다.
@@ -150,7 +153,16 @@ nonisolated enum DocumentConverter {
             return try await MainActor.run { try readAttributed(url, type: type) }
         default:
             guard let type = documentType(for: format) else { throw DocumentError.unreadable }
-            return try readAttributed(url, type: type)
+            var document = try readAttributed(url, type: type)
+            // DOCX·ODT는 원본이 지정한 글꼴 이름을 파일에서 직접 읽어 둔다 (없는 글꼴은 macOS가 Times로 바꿔 버리기 때문)
+            if format == .docx || format == .odt {
+                document.fonts = FontHints(declaredIn: url)
+            }
+            // macOS 문서 엔진이 버리는 줄 간격·문단 간격·들여쓰기를 원본 XML에서 다시 입힌다
+            if format == .docx {
+                document.content = DocxParagraphs.apply(to: document.content, docx: url)
+            }
+            return document
         }
     }
 
@@ -315,19 +327,25 @@ nonisolated enum DocumentConverter {
     private static let koreanSerif = "AppleMyungjo"
 
     /// 조판 전에 글꼴·줄바꿈·그림 크기를 정리한다
-    private static func prepareForLayout(_ content: NSAttributedString, textSize: CGSize) -> NSAttributedString {
+    private static func prepareForLayout(_ content: NSAttributedString, textSize: CGSize, fonts hints: FontHints) -> NSAttributedString {
         let text = NSMutableAttributedString(attributedString: content)
         let fullRange = NSRange(location: 0, length: text.length)
         let string = text.string as NSString
 
         // 1) 글꼴 정리: 한글이 들어 있는데 그 글꼴에 한글이 없으면(맑은 고딕 대신 들어간 영문 글꼴 등)
         //    글자마다 다른 대체 글꼴이 섞여 줄 높이가 들쭉날쭉해지므로, 비슷한 한글 글꼴 하나로 맞춘다.
+        //    macOS 문서 엔진은 이 Mac에 없는 글꼴을 모두 Times로 바꿔 읽으므로, Times는 '원래 글꼴을 모름'으로 보고
+        //    원본 파일에 적힌 글꼴 종류(고딕/명조)에 맞춰 바꾼다.
         text.enumerateAttribute(.font, in: fullRange) { value, range, _ in
             guard let font = value as? NSFont else { return }
-            let substring = string.substring(with: range)
-            guard substring.unicodeScalars.contains(where: isHangul),
-                  !font.coveredCharacterSet.contains(UnicodeScalar(0xAC00)!) else { return }
-            text.addAttribute(.font, value: koreanFont(like: font), range: range)
+            let isFallback = font.familyName == "Times"
+            let hasHangul = string.substring(with: range).unicodeScalars.contains(where: isHangul)
+            if hasHangul && !font.coveredCharacterSet.contains(UnicodeScalar(0xAC00)!) {
+                let serif = isFallback ? hints.eastAsianSerif : isSerif(font)
+                text.addAttribute(.font, value: koreanFont(like: font, serif: serif), range: range)
+            } else if isFallback, let latinSerif = hints.latinSerif {
+                text.addAttribute(.font, value: latinFont(like: font, serif: latinSerif), range: range)
+            }
         }
 
         // 2) 문단 정리: 한국어는 어절(띄어쓰기) 단위로 줄을 바꾸고, 한 문단 안의 줄 간격을 고르게 한다
@@ -375,16 +393,27 @@ nonisolated enum DocumentConverter {
         (0xAC00...0xD7A3).contains(scalar.value) || (0x1100...0x11FF).contains(scalar.value) || (0x3130...0x318F).contains(scalar.value)
     }
 
-    /// 원래 글꼴과 굵기·크기·명조/고딕 느낌이 비슷한 한글 글꼴
-    private static func koreanFont(like font: NSFont) -> NSFont {
+    private static func isSerif(_ font: NSFont) -> Bool {
         let traits = font.fontDescriptor.symbolicTraits
-        let family = (font.familyName ?? font.fontName).lowercased()
-        let serifHints = ["times", "batang", "바탕", "myungjo", "명조", "serif", "georgia", "cambria", "garamond", "gungsuh", "궁서"]
-        let isSerif = traits.contains(.classModernSerifs) || traits.contains(.classOldStyleSerifs)
+        return traits.contains(.classModernSerifs) || traits.contains(.classOldStyleSerifs)
             || traits.contains(.classTransitionalSerifs) || traits.contains(.classClarendonSerifs)
-            || (serifHints.contains { family.contains($0) } && !family.contains("sans"))
-        let name = isSerif && !traits.contains(.bold) ? koreanSerif : (traits.contains(.bold) ? koreanSansBold : koreanSans)
+            || FontHints.classify(font.familyName ?? font.fontName) == true
+    }
+
+    /// 원래 글꼴과 굵기·크기·명조/고딕 느낌이 비슷한 한글 글꼴.
+    /// 애플 명조는 굵은 글꼴이 없어서, 굵은 명조는 굵은 고딕으로 대신한다 (가짜 굵게보다 읽기 좋다).
+    private static func koreanFont(like font: NSFont, serif: Bool) -> NSFont {
+        let bold = font.fontDescriptor.symbolicTraits.contains(.bold)
+        let name = serif && !bold ? koreanSerif : (bold ? koreanSansBold : koreanSans)
         return NSFont(name: name, size: font.pointSize) ?? font
+    }
+
+    /// 없는 영문 글꼴의 대체: 고딕 계열(Calibri·Arial 등)은 Helvetica Neue, 명조 계열은 Word와 글자 폭이 같은 Times New Roman
+    private static func latinFont(like font: NSFont, serif: Bool) -> NSFont {
+        let traits = font.fontDescriptor.symbolicTraits.intersection([.bold, .italic])
+        let family = serif ? "Times New Roman" : "Helvetica Neue"
+        let descriptor = NSFontDescriptor(fontAttributes: [.family: family]).withSymbolicTraits(traits)
+        return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
     }
 
     /// 문서를 원본 용지 크기로 나눠 PDF로 그린다 (TextKit으로 페이지마다 텍스트 영역을 채워 나간다)
@@ -398,7 +427,7 @@ nonisolated enum DocumentConverter {
             throw DocumentError.unwritable
         }
 
-        let storage = NSTextStorage(attributedString: prepareForLayout(document.content, textSize: layout.textSize))
+        let storage = NSTextStorage(attributedString: prepareForLayout(document.content, textSize: layout.textSize, fonts: document.fonts))
         let layoutManager = NSLayoutManager()
         layoutManager.typesetterBehavior = .latestBehavior
         layoutManager.allowsNonContiguousLayout = false
@@ -442,6 +471,142 @@ nonisolated enum DocumentConverter {
         } catch {
             throw DocumentError.unwritable
         }
+    }
+}
+
+// MARK: - 원본 글꼴 정보
+
+/// 원본 문서가 지정한 글꼴이 고딕(산세리프) 계열인지 명조(세리프) 계열인지.
+/// DOCX·ODT는 압축(zip) 안의 XML에 글꼴 이름이 적혀 있어서, 이 Mac에 그 글꼴이 없어도 종류는 알 수 있다.
+nonisolated struct FontHints {
+    /// 한글 글꼴이 명조 계열인지. 알 수 없으면 요즘 한국어 문서 기본값(맑은 고딕)에 맞춰 고딕으로 본다.
+    var eastAsianSerif = false
+    /// 영문 글꼴이 명조 계열인지. 알 수 없으면 nil (그대로 둔다)
+    var latinSerif: Bool?
+
+    init() {}
+
+    init(declaredIn url: URL) {
+        guard let archive = ZipReader(url: url) else { return }
+        let parts = ["word/document.xml", "word/styles.xml", "word/theme/theme1.xml", "content.xml", "styles.xml"]
+        let xml = parts.compactMap { archive.file(named: $0) }.compactMap { String(data: $0, encoding: .utf8) }.joined()
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(w:ascii|w:hAnsi|w:eastAsia|<a:latin typeface|<a:ea typeface|style:font-name|fo:font-family|svg:font-family|style:font-family-asian)="([^"]+)""#
+        ) else { return }
+
+        var eastAsian = (serif: 0, sans: 0)
+        var latin = (serif: 0, sans: 0)
+        for match in regex.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)) {
+            guard let keyRange = Range(match.range(at: 1), in: xml), let nameRange = Range(match.range(at: 2), in: xml),
+                  let serif = Self.classify(String(xml[nameRange])) else { continue }
+            let key = xml[keyRange]
+            let isEastAsian = key.contains("eastAsia") || key.contains("a:ea") || key.contains("asian")
+                || Self.isKoreanFontName(String(xml[nameRange]))
+            if isEastAsian {
+                if serif { eastAsian.serif += 1 } else { eastAsian.sans += 1 }
+            } else {
+                if serif { latin.serif += 1 } else { latin.sans += 1 }
+            }
+        }
+        eastAsianSerif = eastAsian.serif > eastAsian.sans
+        if latin.serif + latin.sans > 0 {
+            latinSerif = latin.serif > latin.sans
+        }
+    }
+
+    private static let serifNames = [
+        "바탕", "batang", "궁서", "gungsuh", "명조", "myeongjo", "myungjo", "함초롬바탕", "hcr batang", "serif",
+        "times", "cambria", "georgia", "garamond", "palatino", "book antiqua", "century", "minion", "mincho", "song", "ming",
+    ]
+    private static let sansNames = [
+        "고딕", "gothic", "돋움", "dotum", "굴림", "gulim", "함초롬돋움", "hcr dotum", "pretendard", "spoqa", "sans",
+        "calibri", "arial", "segoe", "helvetica", "verdana", "tahoma", "aptos", "candara", "corbel", "gill", "roboto", "malgun", "맑은",
+    ]
+    private static let koreanHints = ["고딕", "바탕", "돋움", "굴림", "궁서", "명조", "함초롬", "malgun", "batang", "dotum", "gulim", "gungsuh", "nanum", "나눔", " kr"]
+
+    /// 글꼴 이름으로 명조(true)/고딕(false)을 판단한다. 모르면 nil. (테마 자리표시자 "+mn-ea" 등도 nil)
+    static func classify(_ name: String) -> Bool? {
+        let lower = name.lowercased()
+        guard !lower.hasPrefix("+") else { return nil }
+        // "Noto Sans Serif" 같은 이름은 없지만, "sans"가 먼저 걸리도록 고딕을 먼저 본다
+        if sansNames.contains(where: lower.contains) { return false }
+        if serifNames.contains(where: lower.contains) { return true }
+        return nil
+    }
+
+    private static func isKoreanFontName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return koreanHints.contains(where: lower.contains)
+    }
+}
+
+/// DOCX·ODT 안의 XML 몇 개만 꺼내 보는 최소한의 zip 읽기 (압축 해제는 macOS Compression 프레임워크)
+nonisolated struct ZipReader {
+    private let data: Data
+    private var entries: [String: (method: UInt16, compressedSize: Int, size: Int, offset: Int)] = [:]
+
+    init?(url: URL) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count > 22 else { return nil }
+        self.data = data
+        // 파일 끝의 '중앙 디렉터리 끝' 레코드를 찾는다 (뒤에 주석이 붙을 수 있어 뒤에서부터 찾는다)
+        guard let end = stride(from: data.count - 22, through: max(0, data.count - 65_557), by: -1)
+            .first(where: { readUInt32(at: $0) == 0x0605_4B50 }) else { return nil }
+        let count = Int(readUInt16(at: end + 10))
+        var position = Int(readUInt32(at: end + 16))
+        for _ in 0..<count {
+            guard position + 46 <= data.count, readUInt32(at: position) == 0x0201_4B50 else { break }
+            let method = readUInt16(at: position + 10)
+            let compressedSize = Int(readUInt32(at: position + 20))
+            let size = Int(readUInt32(at: position + 24))
+            let nameLength = Int(readUInt16(at: position + 28))
+            let extraLength = Int(readUInt16(at: position + 30))
+            let commentLength = Int(readUInt16(at: position + 32))
+            let offset = Int(readUInt32(at: position + 42))
+            let nameStart = position + 46
+            guard nameStart + nameLength <= data.count else { break }
+            let name = String(decoding: data[data.startIndex + nameStart ..< data.startIndex + nameStart + nameLength], as: UTF8.self)
+            entries[name] = (method, compressedSize, size, offset)
+            position = nameStart + nameLength + extraLength + commentLength
+        }
+    }
+
+    func file(named name: String) -> Data? {
+        // 너무 큰 항목(수십 MB XML)은 글꼴 정보를 위해 풀 가치가 없다
+        guard let entry = entries[name], entry.size > 0, entry.compressedSize > 0, entry.size < 50_000_000,
+              readUInt32(at: entry.offset) == 0x0403_4B50 else { return nil }
+        let start = entry.offset + 30 + Int(readUInt16(at: entry.offset + 26)) + Int(readUInt16(at: entry.offset + 28))
+        guard start + entry.compressedSize <= data.count else { return nil }
+        let compressed = data[data.startIndex + start ..< data.startIndex + start + entry.compressedSize]
+        switch entry.method {
+        case 0:
+            return Data(compressed)
+        case 8:
+            // zip의 deflate는 헤더 없는 원시 deflate이고, Apple의 COMPRESSION_ZLIB가 바로 그 형식이다
+            var output = Data(count: entry.size)
+            let written = output.withUnsafeMutableBytes { destination in
+                compressed.withUnsafeBytes { source in
+                    compression_decode_buffer(
+                        destination.bindMemory(to: UInt8.self).baseAddress!, entry.size,
+                        source.bindMemory(to: UInt8.self).baseAddress!, entry.compressedSize,
+                        nil, COMPRESSION_ZLIB
+                    )
+                }
+            }
+            return written == entry.size ? output : nil
+        default:
+            return nil
+        }
+    }
+
+    private func readUInt16(at offset: Int) -> UInt16 {
+        guard offset >= 0, offset + 2 <= data.count else { return 0 }
+        let base = data.startIndex + offset
+        return UInt16(data[base]) | UInt16(data[base + 1]) << 8
+    }
+
+    private func readUInt32(at offset: Int) -> UInt32 {
+        guard offset >= 0, offset + 4 <= data.count else { return 0 }
+        return UInt32(readUInt16(at: offset)) | UInt32(readUInt16(at: offset + 2)) << 16
     }
 }
 
@@ -541,11 +706,22 @@ nonisolated enum PDFTextReflow {
         if abs(line.fontSize - previous.fontSize) > 1.5 { return true }
         // 목록 기호로 시작
         if startsWithListMarker(line.text.string) { return true }
-        // 앞 줄이 오른쪽 끝까지 안 갔으면 거기서 문단이 끝난 것
-        if previous.bounds.maxX < rightEdge - max(height * 2.5, 24) { return true }
+        // 앞 줄 끝에 남은 자리에 다음 줄 첫 단어가 들어갈 수 있었다면, 줄이 넘친 게 아니라 거기서 문단이 끝난 것
+        // (단어 단위 줄바꿈이면 줄 끝이 한 단어 길이만큼 비는 게 정상이라, 고정 기준보다 정확하다)
+        let remaining = rightEdge - previous.bounds.maxX
+        if remaining > firstWordWidth(of: line) + height * 0.8 { return true }
         // 들여쓰기로 시작하는 줄
         if line.bounds.minX > previous.bounds.minX + height * 1.2 { return true }
         return false
+    }
+
+    /// 줄의 첫 단어 폭. 그 줄의 글꼴로 직접 재고, 글꼴 정보가 없으면 글자 수 비율로 어림한다.
+    private static func firstWordWidth(of line: Line) -> CGFloat {
+        let text = line.text.string
+        guard !text.isEmpty else { return 0 }
+        let length = (String(text.prefix { !$0.isWhitespace }) as NSString).length
+        let measured = line.text.attributedSubstring(from: NSRange(location: 0, length: length)).size().width
+        return measured > 0 ? measured : line.bounds.width * CGFloat(length) / CGFloat((text as NSString).length)
     }
 
     private static let listMarker = try? NSRegularExpression(
@@ -581,6 +757,10 @@ nonisolated enum PDFTextReflow {
             return String(previous.dropLast()) + next
         }
         if isCJKWithoutSpaces(last) && isCJKWithoutSpaces(first) {
+            return previous + next
+        }
+        // "성별·" + "종교", "(" + "참고" 처럼 문장부호 앞뒤에는 띄어쓰기를 넣지 않는다
+        if "·/([{“‘<".unicodeScalars.contains(last) || ")]},.:;!?”’>%·".unicodeScalars.contains(first) {
             return previous + next
         }
         return previous + " " + next
@@ -627,7 +807,8 @@ nonisolated enum MarkdownReader {
 
             var content = trimmed
             var font = NSFont.systemFont(ofSize: bodySize)
-            var color = NSColor.textColor
+            // 문서는 흰 종이에 인쇄되므로 다크 모드를 따라가는 시스템 색 대신 고정 색을 쓴다
+            var color = NSColor.black
 
             if let level = headingLevel(of: trimmed) {
                 content = String(trimmed.dropFirst(level)).trimmingCharacters(in: .whitespaces)
@@ -635,7 +816,7 @@ nonisolated enum MarkdownReader {
                 style.paragraphSpacingBefore = 8
             } else if trimmed.hasPrefix(">") {
                 content = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
-                color = .secondaryLabelColor
+                color = .darkGray
                 style.headIndent = 16
                 style.firstLineHeadIndent = 16
             } else if let marker = listMarker(of: trimmed) {
@@ -646,7 +827,7 @@ nonisolated enum MarkdownReader {
                 style.tabStops = [NSTextTab(textAlignment: .left, location: indent + 18)]
             } else if trimmed == "---" || trimmed == "***" {
                 content = "────────────────────"
-                color = .tertiaryLabelColor
+                color = .lightGray
             }
 
             let line = inline(content, font: font)
@@ -686,7 +867,7 @@ nonisolated enum MarkdownReader {
             let piece = String(parsed[run.range].characters)
             var runFont = font
             var attributes: [NSAttributedString.Key: Any] = [:]
-            if let intent = run.inlinePresentationIntent {
+            if let intent = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self] {
                 if intent.contains(.code) {
                     runFont = NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
                     attributes[.backgroundColor] = NSColor(white: 0.94, alpha: 1)
@@ -699,7 +880,7 @@ nonisolated enum MarkdownReader {
                     attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 }
             }
-            if let link = run.link {
+            if let link = run[AttributeScopes.FoundationAttributes.LinkAttribute.self] {
                 attributes[.link] = link
             }
             attributes[.font] = runFont
