@@ -1,0 +1,6 @@
+# 이미지와 결과물은 용량이 커서 올리지 않는다 (출처·라이선스는 manifest.json)
+images/
+candidates/
+results/
+build/
+fetch.log
