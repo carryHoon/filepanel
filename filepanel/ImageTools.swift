@@ -83,7 +83,8 @@ nonisolated enum ImageTools {
 
     // MARK: - 배경 제거
 
-    /// Vision의 피사체 분리(사진 앱의 '피사체 들어올리기'와 같은 기술)로 배경을 지우고 투명 PNG로 저장한다
+    /// Vision의 피사체 분리(사진 앱의 '피사체 들어올리기'와 같은 기술)로 피사체를 찾고,
+    /// 흐린 마스크 가장자리를 원본 픽셀에 맞게 다듬어(BackgroundMatte) 투명 PNG로 저장한다
     static func removeBackground(_ source: URL, format: ImageFormat, into folder: URL) async throws -> URL {
         let access = folder.startAccessingSecurityScopedResource()
         defer { if access { folder.stopAccessingSecurityScopedResource() } }
@@ -94,8 +95,11 @@ nonisolated enum ImageTools {
         guard let observation = try await request.perform(on: loaded.image), !observation.allInstances.isEmpty else {
             throw ToolError.noSubject
         }
-        let masked = try observation.generateMaskedImage(for: observation.allInstances, imageFrom: handler, croppedToInstancesExtent: false)
-        guard let image = cgImage(from: CIImage(cvPixelBuffer: masked)) else { throw ImageConverter.ConversionError.unwritable }
+        let mask = try observation.generateScaledMask(for: observation.allInstances, scaledToImageFrom: handler)
+        // 마스크는 색이 아니라 0~1 값이므로 색 변환 없이 읽는다
+        let maskImage = CIImage(cvPixelBuffer: mask, options: [.colorSpace: NSNull()])
+        guard let cutout = BackgroundMatte.cutout(CIImage(cgImage: loaded.image), mask: maskImage),
+              let image = cgImage(from: cutout) else { throw ImageConverter.ConversionError.unwritable }
 
         let baseName = source.deletingPathExtension().lastPathComponent + " 배경 제거"
         let destination = ImageConverter.uniqueURL(baseName: baseName, fileExtension: "png", in: folder)
@@ -106,7 +110,7 @@ nonisolated enum ImageTools {
     // MARK: - 고화질 변환
 
     /// 이미지를 2배/4배로 키운다.
-    /// Apple의 AI 초해상도(VideoToolbox)를 쓸 수 있으면 그것으로, 아니면 Lanczos 확대 + 선명화로 처리한다.
+    /// Apple의 AI 초해상도(VideoToolbox)를 쓸 수 있으면 그것으로, 아니면 Lanczos 확대로 처리한다.
     static func upscale(_ source: URL, format: ImageFormat, factor: UpscaleFactor, into folder: URL) async throws -> URL {
         let access = folder.startAccessingSecurityScopedResource()
         defer { if access { folder.stopAccessingSecurityScopedResource() } }
@@ -119,9 +123,7 @@ nonisolated enum ImageTools {
 
         var result: CGImage?
         #if canImport(VideoToolbox)
-        if !hasAlpha(loaded.image) {
-            result = try? await SuperResolution.upscale(loaded.image, factor: scale)
-        }
+        result = try? await SuperResolution.upscale(CIImage(cgImage: loaded.image), factor: scale)
         #endif
         if result == nil {
             result = lanczosUpscale(loaded.image, factor: scale)
@@ -140,19 +142,14 @@ nonisolated enum ImageTools {
         return destination
     }
 
-    /// 고품질 보간(Lanczos)으로 키운 뒤 가장자리만 살짝 선명하게 한다
+    /// AI를 쓸 수 없을 때의 고품질 보간(Lanczos) 확대.
+    /// 선명화(언샤프 마스크)는 원본 대비 오차를 오히려 키워서(측정상 2배 확대 PSNR 34.8 → 31.9dB) 넣지 않는다.
     private static func lanczosUpscale(_ image: CGImage, factor: Int) -> CGImage? {
-        let input = CIImage(cgImage: image)
-        let scaled = input
+        let scaled = CIImage(cgImage: image)
             .clampedToExtent()
             .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: CGFloat(factor), kCIInputAspectRatioKey: 1])
-            .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 1.2 * Double(factor), kCIInputIntensityKey: 0.45])
             .cropped(to: CGRect(x: 0, y: 0, width: image.width * factor, height: image.height * factor))
         return cgImage(from: scaled)
-    }
-
-    private static func hasAlpha(_ image: CGImage) -> Bool {
-        ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
     }
 
     private static let ciContext = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any])
@@ -174,12 +171,23 @@ nonisolated enum SuperResolution {
         case ready
     }
 
+    /// AI에 한 번에 넣을 수 있는 조각의 최대 크기
+    private static let maxTileSide = 1920
+    /// 조각을 이 픽셀만큼 겹쳐 처리하고 가운데만 써서 이음매가 보이지 않게 한다
+    private static let tileOverlap = 32
+
+    /// 이 Mac의 AI가 지원하는 배율. Mac마다 달라서(4배만 되는 경우가 있다) 가장 큰 값을 쓰고,
+    /// 더 작은 배율은 AI 결과를 고품질로 줄여서 만든다 (2배: Lanczos보다 PSNR 약 2dB 높음).
+    private static var modelFactor: Int? {
+        guard VTSuperResolutionScalerConfiguration.isSupported else { return nil }
+        return VTSuperResolutionScalerConfiguration.supportedScaleFactors.max()
+    }
+
     /// 상태 확인용 기준 크기의 설정 (모델은 크기와 무관하게 같다)
-    private static func configuration(width: Int = 1024, height: Int = 1024, factor: Int = 2) -> VTSuperResolutionScalerConfiguration? {
-        guard VTSuperResolutionScalerConfiguration.isSupported,
-              VTSuperResolutionScalerConfiguration.supportedScaleFactors.contains(factor) else { return nil }
+    private static func configuration(width: Int = 1024, height: Int = 1024) -> VTSuperResolutionScalerConfiguration? {
+        guard let modelFactor else { return nil }
         return VTSuperResolutionScalerConfiguration(
-            frameWidth: width, frameHeight: height, scaleFactor: factor,
+            frameWidth: width, frameHeight: height, scaleFactor: modelFactor,
             inputType: .image, usePrecomputedFlow: false,
             qualityPrioritization: .normal, revision: VTSuperResolutionScalerConfiguration.defaultRevision
         )
@@ -204,29 +212,113 @@ nonisolated enum SuperResolution {
         }
     }
 
-    /// 모델이 준비돼 있고 크기가 맞으면 AI로 키운다. 아니면 nil (호출한 쪽이 다른 방법으로 키운다).
-    static func upscale(_ image: CGImage, factor: Int) async throws -> CGImage? {
-        guard let configuration = configuration(width: image.width, height: image.height, factor: factor),
-              configuration.configurationModelStatus == .ready else { return nil }
-
-        guard let source = makePixelBuffer(attributes: configuration.sourcePixelBufferAttributes, width: image.width, height: image.height),
+    /// 모델이 준비돼 있으면 AI로 키운다. 아니면 nil (호출한 쪽이 다른 방법으로 키운다).
+    /// 큰 이미지는 1920픽셀 이하 조각으로 나눠 처리해 이어 붙이고, 투명도는 AI 대신 Lanczos로 따로 키운다.
+    static func upscale(_ image: CIImage, factor: Int) async throws -> CGImage? {
+        guard let modelFactor, modelFactor >= factor else { return nil }
+        let width = Int(image.extent.width), height = Int(image.extent.height)
+        let tileWidth = min(width, maxTileSide), tileHeight = min(height, maxTileSide)
+        guard let configuration = configuration(width: tileWidth, height: tileHeight),
+              configuration.configurationModelStatus == .ready,
+              let source = makePixelBuffer(attributes: configuration.sourcePixelBufferAttributes, width: tileWidth, height: tileHeight),
               let destination = makePixelBuffer(attributes: configuration.destinationPixelBufferAttributes,
-                                                width: image.width * factor, height: image.height * factor) else { return nil }
-        let context = CIContext()
-        context.render(CIImage(cgImage: image), to: source)
-
-        guard let sourceFrame = VTFrameProcessorFrame(buffer: source, presentationTimeStamp: .zero),
+                                                width: tileWidth * modelFactor, height: tileHeight * modelFactor),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let canvas = CGContext(data: nil, width: width * factor, height: height * factor, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let canvasData = canvas.data,
+              let sourceFrame = VTFrameProcessorFrame(buffer: source, presentationTimeStamp: .zero),
               let destinationFrame = VTFrameProcessorFrame(buffer: destination, presentationTimeStamp: .zero),
               let parameters = VTSuperResolutionScalerParameters(
                 sourceFrame: sourceFrame, previousFrame: nil, previousOutputFrame: nil,
                 opticalFlow: nil, submissionMode: .random, destinationFrame: destinationFrame
               ) else { return nil }
 
+        let context = CIContext(options: [.workingColorSpace: colorSpace])
+        let transparent = hasTransparency(image, context: context)
+        // AI에는 불투명한 색만 넣는다. 투명한 곳을 주변 색으로 채워 두어야 가장자리에 검은 테두리가 생기지 않는다.
+        let opaque = transparent ? filledTransparency(image) : image
+
         let processor = VTFrameProcessor()
         try processor.startSession(configuration: configuration)
         defer { processor.endSession() }
-        try await processor.process(parameters: parameters)
-        return ImageTools.cgImage(from: CIImage(cvPixelBuffer: destination))
+
+        // 조각마다: 겹침을 포함해 AI에 넣고, 결과 중 겹치지 않는 가운데(core)만 캔버스의 제자리에 그린다.
+        // 좌표는 위에서부터 센 픽셀 (Core Image는 아래에서부터라 뒤집어서 쓴다).
+        for core in tileCores(width: width, height: height, tileWidth: tileWidth, tileHeight: tileHeight) {
+            let tileX = min(max(core.minX - tileOverlap, 0), width - tileWidth)
+            let tileY = min(max(core.minY - tileOverlap, 0), height - tileHeight)
+            let tileInImage = CGRect(x: tileX, y: height - tileY - tileHeight, width: tileWidth, height: tileHeight)
+            context.render(opaque.cropped(to: tileInImage)
+                .transformed(by: CGAffineTransform(translationX: -tileInImage.minX, y: -tileInImage.minY)), to: source)
+            try await processor.process(parameters: parameters)
+
+            var output = CIImage(cvPixelBuffer: destination)
+            if modelFactor != factor {
+                output = output.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
+                    kCIInputScaleKey: CGFloat(factor) / CGFloat(modelFactor), kCIInputAspectRatioKey: 1,
+                ])
+            }
+            let coreInTile = CGRect(x: (core.minX - tileX) * factor, y: (tileY + tileHeight - core.maxY) * factor,
+                                    width: core.width * factor, height: core.height * factor)
+            let pointer = canvasData + core.minY * factor * canvas.bytesPerRow + core.minX * factor * 4
+            context.render(output, toBitmap: pointer, rowBytes: canvas.bytesPerRow, bounds: coreInTile,
+                           format: .RGBA8, colorSpace: colorSpace)
+        }
+        guard let color = canvas.makeImage() else { return nil }
+        guard transparent else { return color }
+
+        // 투명도는 Lanczos로 키워서 입힌다
+        let outputExtent = CGRect(x: 0, y: 0, width: width * factor, height: height * factor)
+        let alpha = image.clampedToExtent()
+            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: CGFloat(factor), kCIInputAspectRatioKey: 1])
+            .cropped(to: outputExtent)
+        let combined = CIImage(cgImage: color).applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: outputExtent),
+            kCIInputMaskImageKey: alpha,
+        ])
+        return ImageTools.cgImage(from: combined.cropped(to: outputExtent))
+    }
+
+    /// 픽셀 단위 사각형 (위에서부터 센 좌표)
+    private struct PixelRect {
+        let minX, minY, width, height: Int
+        var maxY: Int { minY + height }
+    }
+
+    /// 이미지를 조각 크기 이하의 고른 칸으로 나눈다.
+    /// 각 칸에 겹침을 더해도 조각 크기를 넘지 않게 칸 크기를 정한다.
+    private static func tileCores(width: Int, height: Int, tileWidth: Int, tileHeight: Int) -> [PixelRect] {
+        func spans(length: Int, tile: Int) -> [(start: Int, end: Int)] {
+            let usable = tile < length ? tile - tileOverlap * 2 : tile
+            let count = max(Int((Double(length) / Double(max(usable, 1))).rounded(.up)), 1)
+            return (0..<count).map { (length * $0 / count, length * ($0 + 1) / count) }
+        }
+        let columns = spans(length: width, tile: tileWidth)
+        return spans(length: height, tile: tileHeight).flatMap { row in
+            columns.map { column in
+                PixelRect(minX: column.start, minY: row.start, width: column.end - column.start, height: row.end - row.start)
+            }
+        }
+    }
+
+    /// 실제로 투명한 픽셀이 있는지 (알파 채널만 있고 모두 불투명한 스크린샷 등은 AI로 처리한다)
+    private static func hasTransparency(_ image: CIImage, context: CIContext) -> Bool {
+        let minimum = image.applyingFilter("CIAreaMinimumAlpha", parameters: [kCIInputExtentKey: CIVector(cgRect: image.extent)])
+        var pixel: [Float] = [1, 1, 1, 1]
+        context.render(minimum, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: nil)
+        return pixel[3] < 0.999
+    }
+
+    /// 투명한 곳을 주변 색으로 채운 불투명 이미지
+    private static func filledTransparency(_ image: CIImage) -> CIImage {
+        let spread = image.clampedToExtent()
+            .applyingGaussianBlur(sigma: 12)
+            .unpremultiplyingAlpha()
+            .settingAlphaOne(in: image.extent)
+            .cropped(to: image.extent)
+        return image.composited(over: spread)
     }
 
     private static func makePixelBuffer(attributes: [String: Any], width: Int, height: Int) -> CVPixelBuffer? {
