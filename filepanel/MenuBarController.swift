@@ -23,6 +23,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     @ObservationIgnored private let statusItem: NSStatusItem
     @ObservationIgnored private let popover = NSPopover()
     @ObservationIgnored private let dropModel = FileDropModel()
+    @ObservationIgnored private let outsideClicks = OutsideClickMonitor()
 
     override init() {
         isVisible = UserDefaults.standard.object(forKey: Self.visibleKey) as? Bool ?? true
@@ -41,6 +42,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         button.highlight(true)
+        outsideClicks.start { [weak self] in self?.closePopover() }
     }
 
     func closePopover() {
@@ -49,6 +51,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         statusItem.button?.highlight(false)
+        outsideClicks.stop()
     }
 
     private func togglePopover() {
@@ -116,8 +119,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
         popover.contentViewController = viewController
         popover.contentSize = size
-        // 메뉴 막대 아이콘을 다시 누를 때만 닫힌다.
-        // (바깥 클릭으로 닫히는 기본 동작이면, Finder에서 파일을 끌어오려고 클릭하는 순간 닫혀서 다시 열어야 했음)
+        // 바깥 클릭은 OutsideClickMonitor가 직접 처리한다.
+        // (기본 .transient는 Finder에서 파일을 끌어오려고 누르는 순간 닫혀 버려서, 클릭일 때만 닫도록 따로 판단한다)
         popover.behavior = .applicationDefined
         popover.animates = true
         popover.delegate = self

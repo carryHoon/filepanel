@@ -41,7 +41,16 @@ final class EdgePanelController {
         static let tabVisible = "EdgePanelTabVisible"
     }
 
-    private(set) var isExpanded = false
+    private(set) var isExpanded = false {
+        didSet {
+            // 펼쳐 있는 동안에는 바깥을 클릭하면 접는다 (메뉴 막대 팝오버·단축키 창과 같은 동작)
+            if isExpanded {
+                outsideClicks.start { [weak self] in self?.setExpanded(false) }
+            } else {
+                outsideClicks.stop()
+            }
+        }
+    }
 
     /// 붙일 가장자리. 바꾸면 저장하고 바로 옮긴다.
     var edge: PanelEdge {
@@ -94,6 +103,7 @@ final class EdgePanelController {
     @ObservationIgnored let dropModel = FileDropModel()
     @ObservationIgnored let launchAtLogin = LaunchAtLogin()
     @ObservationIgnored private var moveObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private let outsideClicks = OutsideClickMonitor()
     /// 마지막으로 직접 지정한 창 프레임. 이와 다르게 움직였다면 외부에서 옮긴 것이다.
     @ObservationIgnored private var lastAppliedFrame: NSRect = .zero
 
@@ -529,6 +539,65 @@ private struct EdgePanelView: View {
             // 클릭·드래그·우클릭 메뉴·파일 끌어오기는 AppKit 뷰가 직접 받는다
             .overlay { TabMouseArea(controller: controller) }
             .padding(.top, controller.tabOffset)
+    }
+}
+
+/// 다른 앱이나 바탕화면을 '클릭'하면 알려 준다. 메뉴 막대 팝오버·가장자리 패널·단축키 창이 함께 쓴다.
+/// 바깥에서 누른 채 끄는 동작(Finder에서 파일을 끌어오기)은 클릭으로 보지 않아서, 끌어오는 도중에 창이 닫히지 않는다.
+/// 전역 모니터라 이 앱의 창 안을 누른 것은 애초에 전달되지 않는다.
+final class OutsideClickMonitor {
+    /// 이만큼 움직이기 전까지는 클릭으로 본다
+    private static let dragThreshold: CGFloat = 4
+
+    private var monitor: Any?
+    private var pressLocation: NSPoint?
+    private var onOutsideClick: (() -> Void)?
+
+    func start(onOutsideClick: @escaping () -> Void) {
+        self.onOutsideClick = onOutsideClick
+        guard monitor == nil else { return }
+        pressLocation = nil
+        monitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            self?.handle(event)
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        pressLocation = nil
+        onOutsideClick = nil
+    }
+
+    private func handle(_ event: NSEvent) {
+        let location = NSEvent.mouseLocation
+        switch event.type {
+        case .leftMouseDown:
+            // 메뉴 막대(다른 앱의 메뉴·아이콘)는 누르는 즉시 메뉴가 열리며 손 떼는 이벤트가 오지 않을 수 있어 바로 닫는다
+            if Self.isInMenuBar(location) {
+                onOutsideClick?()
+            } else {
+                pressLocation = location
+            }
+        case .leftMouseUp:
+            guard let start = pressLocation else { return }
+            pressLocation = nil
+            if hypot(location.x - start.x, location.y - start.y) < Self.dragThreshold {
+                onOutsideClick?()
+            }
+        default:
+            // 우클릭·기타 버튼은 끌어오기와 상관없으므로 바로 닫는다
+            onOutsideClick?()
+        }
+    }
+
+    private static func isInMenuBar(_ point: NSPoint) -> Bool {
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(point, $0.frame, false) }) else { return false }
+        // 메뉴 막대 자동 숨김이면 visibleFrame이 화면 끝까지라, 최소한 기본 메뉴 막대 두께만큼은 본다
+        let height = max(screen.frame.maxY - screen.visibleFrame.maxY, NSStatusBar.system.thickness)
+        return point.y >= screen.frame.maxY - height
     }
 }
 

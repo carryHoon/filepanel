@@ -304,6 +304,7 @@ final class QuickPickerController {
 
     @ObservationIgnored private var panel: QuickPickerPanel?
     @ObservationIgnored private let converterDropModel = FileDropModel()
+    @ObservationIgnored private let outsideClicks = OutsideClickMonitor()
 
     private static let pickerSize = NSSize(width: 540, height: 236)
     private static let converterSize = NSSize(width: EdgePanelController.contentWidth, height: EdgePanelController.panelHeight)
@@ -334,9 +335,11 @@ final class QuickPickerController {
         }
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
+        outsideClicks.start { [weak self] in self?.close() }
     }
 
     func close() {
+        outsideClicks.stop()
         panel?.orderOut(nil)
         isShowingConverter = false
     }
@@ -488,8 +491,8 @@ private final class QuickPickerPanel: NSPanel {
         onCancel?()
     }
 
-    // 다른 곳을 클릭해도 닫지 않는다. Finder에서 파일을 끌어오려고 클릭하는 순간 닫혀 버렸기 때문이다.
-    // 닫기는 esc, 닫기 버튼, 단축키 다시 누르기로 한다.
+    // 바깥 클릭으로 닫기는 컨트롤러의 OutsideClickMonitor가 맡는다.
+    // (Finder에서 파일을 끌어오려고 누른 채 끄는 동작에는 닫히지 않는다)
 }
 
 /// 기능 선택 화면의 드롭 처리. 마우스가 있는 칸(왼쪽부터 변환·배경 제거·고화질)의 기능으로 보낸다.
