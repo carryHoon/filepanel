@@ -24,7 +24,7 @@ title: 파일킷 지원 · FileKit Support
 파일킷은 Dock 아이콘 없이 동작하는 앱입니다. 화면 가장자리의 탭이나 메뉴 막대 아이콘을 확인하거나 단축키를 눌러 보세요. 둘 다 꺼져 있다면 Finder나 Spotlight에서 앱을 다시 열면 설정 창이 열립니다.
 
 **결과 파일은 어디에 저장되나요?**
-기본은 다운로드 폴더입니다. 설정 → 일반 → 저장 위치에서 바꿀 수 있고, 한 번 정하면 변환할 때마다 묻지 않습니다.
+처음 변환할 때 저장할 폴더를 고르면 기억해 두고, 다음부터는 묻지 않습니다. 설정 → 일반 → 저장 위치에서 바꿀 수 있습니다.
 
 **단축키를 바꾸고 싶어요.**
 설정 → 일반 → 빠른 실행에서 바꿀 수 있습니다. 조합키(⌃⌥Space), 키 하나(F5), 보조키 하나(⌃) 모두 지정할 수 있습니다. 보조키 하나만 쓰는 경우에만 macOS의 '입력 모니터링' 허용이 필요합니다.
@@ -54,7 +54,7 @@ FileKit (formerly FilePanel) brings file conversion, background removal, and ups
 
 - **Fastest way:** Press the shortcut (default ⌃⌥Space) anywhere. Drop a file onto Convert, Remove Background, or Upscale, or press 1, 2, or 3 to pick a file.
 - **Edge tab / menu bar:** Click the orange tab on the screen edge or the menu bar icon, choose a tool at the top, and drop your files.
-- **Save location:** Downloads by default. Change it once in Settings → General.
+- **Save location:** Chosen in a folder picker on your first conversion, then remembered. Change it in Settings → General.
 - **Can't find the app?** FileKit has no Dock icon. Look for the tab on the screen edge or the menu bar icon, or press the shortcut. Relaunching the app from Finder or Spotlight opens Settings.
 - **Contact:** [GitHub Issues](https://github.com/carryHoon/filepanel/issues)
 - **Privacy:** FileKit collects no personal data. See the [Privacy Policy](./privacy/).

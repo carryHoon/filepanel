@@ -5,7 +5,7 @@ permalink: /privacy/
 
 # 파일킷 개인정보 처리방침
 
-**시행일: 2026년 12월 7일** (이전 버전: 2026년 9월 29일, 앱 이름 '파일패널')
+**시행일: 2026년 12월 18일** (이전 버전: 2026년 12월 7일, 2026년 9월 29일)
 
 파일킷(이하 "앱", 이전 이름: 파일패널)은 파일 변환·배경 제거·고화질 변환을 제공하는 macOS 앱입니다. 이 방침은 앱이 사용자의 정보를 어떻게 다루는지 설명합니다.
 
@@ -23,7 +23,7 @@ permalink: /privacy/
 ## 2. 파일 처리
 
 - 사용자가 직접 선택하거나 앱에 끌어다 놓은 파일만 읽습니다.
-- 결과 파일은 사용자가 설정한 저장 위치에만 저장합니다. 기본 저장 위치는 **다운로드 폴더**이며, 이를 위해 앱은 다운로드 폴더 읽기/쓰기 권한을 사용합니다. 다른 폴더는 사용자가 폴더 선택 창에서 직접 고른 경우에만 접근합니다.
+- 결과 파일은 사용자가 설정한 저장 위치에만 저장합니다. 저장 위치는 처음 변환할 때 사용자가 폴더 선택 창에서 직접 고르며, 앱은 그 폴더에만 접근합니다.
 - 파일과 그 내용은 기기 밖으로 전송되지 않으며, 개발자를 포함한 누구에게도 공유되지 않습니다.
 - 변환 중 필요한 임시 파일은 앱 전용 임시 폴더에 만들고, 작업이 끝나면 바로 삭제합니다.
 - 앱은 macOS **App Sandbox** 안에서 실행되어, 사용자가 허락한 파일과 폴더 외에는 접근할 수 없습니다.
@@ -80,6 +80,7 @@ permalink: /privacy/
 
 이 방침이 변경되면 이 페이지에 변경 내용과 시행일을 게시합니다. 앱이 개인정보를 수집하는 방식이 바뀌는 경우, 앱 업데이트 전에 이 페이지를 먼저 갱신합니다.
 
+- 2026년 12월 18일: 기본 저장 위치(다운로드 폴더)와 다운로드 폴더 접근 권한 삭제. 저장 위치는 처음 변환할 때 사용자가 직접 선택
 - 2026년 12월 7일: 앱 이름 변경(파일패널 → 파일킷), 배경 제거·고화질 변환·글자 인식, 기본 저장 위치(다운로드 폴더), 단축키와 입력 모니터링 권한 내용 추가
 
 ## 11. 문의
@@ -92,7 +93,7 @@ permalink: /privacy/
 
 # FileKit Privacy Policy
 
-**Effective date: December 7, 2026** (previous version: September 29, 2026, when the app was named "FilePanel")
+**Effective date: December 18, 2026** (previous versions: December 7, 2026; September 29, 2026)
 
 FileKit ("the app", formerly FilePanel) is a macOS app for file conversion, background removal, and image upscaling. This policy explains how the app handles your information.
 
@@ -110,7 +111,7 @@ The app does not collect, store, or transmit any personal information, including
 ## 2. How files are handled
 
 - The app only reads files that you explicitly select or drag into it.
-- Results are saved only to the save location you set. The default is your **Downloads folder**, for which the app uses Downloads folder read/write access. Other folders are accessed only if you choose them in a folder picker.
+- Results are saved only to the save location you set. You choose this folder in a folder picker the first time you convert, and the app accesses only that folder.
 - Your files and their contents never leave your device and are not shared with anyone, including the developer.
 - Temporary files needed during processing are created in the app's own temporary folder and deleted as soon as the work finishes.
 - The app runs in the macOS **App Sandbox** and cannot access any files or folders other than those you grant it.
@@ -165,6 +166,7 @@ The app does not collect personal data from anyone, including children.
 
 If this policy changes, the updated version and its effective date will be posted on this page. If the way the app handles data ever changes, this page will be updated before the app update is released.
 
+- December 18, 2026: removed the default save location (Downloads) and Downloads folder access. You now choose the save folder the first time you convert.
 - December 7, 2026: renamed the app (FilePanel → FileKit); added background removal, upscaling, text recognition, the default save location (Downloads), and shortcuts with Input Monitoring.
 
 ## 11. Contact

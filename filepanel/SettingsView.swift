@@ -44,7 +44,7 @@ struct GeneralSettingsView: View {
                         Label(saveLocation.displayName, systemImage: "folder.fill")
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .help(saveLocation.folder.path)
+                            .help(saveLocation.pathDescription)
                         Button("변경…") { saveLocation.choose() }
                     }
                 }
@@ -52,13 +52,12 @@ struct GeneralSettingsView: View {
                 Text("변환한 파일")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("변환할 때마다 묻지 않고 여기에 바로 저장해요.")
-                    if saveLocation.isCustom {
-                        Button("다운로드 폴더로 되돌리기") { saveLocation.resetToDownloads() }
-                            .buttonStyle(.link)
+                    if saveLocation.folder == nil {
+                        Text("처음 변환할 때 저장할 폴더를 물어봐요. 한 번 고르면 다음부터는 묻지 않아요.")
                     } else {
-                        Text("다른 폴더를 고르면 그 폴더에만 저장할 수 있도록 허용돼요.")
+                        Text("변환할 때마다 묻지 않고 여기에 바로 저장해요.")
                     }
+                    Text("고른 폴더에만 저장할 수 있도록 허용돼요.")
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -128,6 +127,8 @@ private struct ShortcutSection: View {
     @State private var pendingModifier: UInt16?
     @State private var modelState = SuperResolution.modelState
     @State private var isDownloadingModel = false
+    /// 모델 내려받기에 실패한 이유 (실패해도 조용히 넘어가지 않고 보여준다)
+    @State private var modelDownloadError: String?
 
     var body: some View {
         Section {
@@ -187,6 +188,11 @@ private struct ShortcutSection: View {
                 }
                 Text("키 하나(F5 등), 보조키 하나(⌃ 등), 조합(⌃⌥Space 등) 모두 쓸 수 있어요. 단축키를 누르고 파일을 원하는 기능 위에 놓으면 돼요.")
                     .foregroundStyle(.secondary)
+                if let modelDownloadError {
+                    Label("AI 모델을 받지 못했어요: \(modelDownloadError)\n모델이 없어도 기본 방식으로 고화질 변환을 할 수 있어요.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
                 if modelState == .needsDownload {
                     Text("AI 모델을 받으면 고화질 변환이 더 선명해져요. 모델이 없으면 기본 방식으로 키워요.")
                         .foregroundStyle(.secondary)
@@ -240,8 +246,13 @@ private struct ShortcutSection: View {
 
     private func downloadModel() {
         isDownloadingModel = true
+        modelDownloadError = nil
         Task {
-            try? await SuperResolution.downloadModel()
+            do {
+                try await SuperResolution.downloadModel()
+            } catch {
+                modelDownloadError = error.localizedDescription
+            }
             isDownloadingModel = false
             modelState = SuperResolution.modelState
         }

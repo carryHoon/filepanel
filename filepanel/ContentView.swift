@@ -434,7 +434,7 @@ struct ContentView: View {
             }
         }
         .buttonStyle(.borderless)
-        .help("\(saveLocation.folder.path)\n눌러서 바꾸거나, 설정 → 일반에서 바꿀 수 있어요")
+        .help("\(saveLocation.pathDescription)\n눌러서 바꾸거나, 설정 → 일반에서 바꿀 수 있어요")
     }
     #else
     private var folderButton: some View {
